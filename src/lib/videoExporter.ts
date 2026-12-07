@@ -6,6 +6,7 @@ export interface SoundVideoExportResult {
   mimeType: string;
   extension: 'mp4' | 'webm';
   durationMs: number;
+  thumbnailBase64: string;
 }
 
 function pickSupportedVideoMime(withAudio: boolean): { mimeType: string; extension: 'mp4' | 'webm' } {
@@ -119,6 +120,19 @@ export async function exportStickerVideo(
 
     renderStickerFrame(canvas, media, config, WA_STICKER_SIZE);
 
+    // Capture a compact 160x160 JPEG thumbnail for WhatsApp 1:1 preview metadata
+    const thumbCanvas = document.createElement('canvas');
+    thumbCanvas.width = 160;
+    thumbCanvas.height = 160;
+    const tCtx = thumbCanvas.getContext('2d');
+    if (tCtx) {
+      tCtx.fillStyle = '#000000';
+      tCtx.fillRect(0, 0, 160, 160);
+      tCtx.drawImage(canvas, 0, 0, 160, 160);
+    }
+    const thumbDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.72);
+    const thumbnailBase64 = thumbDataUrl.includes(',') ? thumbDataUrl.split(',')[1] : '';
+
     recorder.start(100);
     audioSource?.start();
     if (media instanceof HTMLVideoElement) {
@@ -181,6 +195,7 @@ export async function exportStickerVideo(
       mimeType,
       extension,
       durationMs: Math.round(totalDurationSec * 1000),
+      thumbnailBase64,
     };
   } finally {
     await audioCtx?.close().catch(() => {});

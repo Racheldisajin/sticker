@@ -397,6 +397,7 @@ export function App() {
             height: WA_STICKER_SIZE,
             durationMs: result.durationMs,
             qualityUsed: 1,
+            thumbnailBase64: result.thumbnailBase64,
             audioBlob,
             audioPreviewUrl,
             audioSizeBytes,

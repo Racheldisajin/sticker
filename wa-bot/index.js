@@ -17,6 +17,13 @@ const QRCode = require('qrcode');
 
 const execFileAsync = promisify(execFile);
 
+let ffmpegPath = 'ffmpeg';
+try {
+  ffmpegPath = require('ffmpeg-static') || 'ffmpeg';
+} catch {
+  ffmpegPath = 'ffmpeg';
+}
+
 const PORT = Number(process.env.PORT || 3001);
 const BOT_API_TOKEN = (process.env.BOT_API_TOKEN || '').trim();
 const AUTH_DIR = path.join(__dirname, 'auth_info');
@@ -54,7 +61,7 @@ const msgRetryCounterCache = createMemoryCacheStore();
 
 async function detectFfmpeg() {
   try {
-    await execFileAsync('ffmpeg', ['-version']);
+    await execFileAsync(ffmpegPath, ['-version']);
     ffmpegAvailable = true;
   } catch {
     ffmpegAvailable = false;
@@ -68,7 +75,7 @@ async function convertWavToOggOpus(wavBuffer) {
 
   await fs.writeFile(inPath, wavBuffer);
   try {
-    await execFileAsync('ffmpeg', [
+    await execFileAsync(ffmpegPath, [
       '-y',
       '-i',
       inPath,
@@ -264,7 +271,17 @@ app.post('/api/send-sticker', async (req, res) => {
       });
     }
 
-    const { to, stickerBase64, videoBase64, videoMime, audioBase64 } = req.body || {};
+    const {
+      to,
+      stickerBase64,
+      videoBase64,
+      videoMime,
+      width,
+      height,
+      seconds,
+      jpegThumbnailBase64,
+      audioBase64,
+    } = req.body || {};
     if (!stickerBase64 && !videoBase64) {
       return res.status(400).json({
         success: false,
@@ -284,46 +301,63 @@ app.post('/api/send-sticker', async (req, res) => {
       let videoBuffer = Buffer.from(videoBase64, 'base64');
       let outMime = videoMime || 'video/mp4';
 
-      if (ffmpegAvailable && outMime.includes('webm')) {
+      if (ffmpegAvailable) {
         const tmpId = `stikerwa-vid-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-        const inPath = path.join(os.tmpdir(), `${tmpId}.webm`);
-        const outPath = path.join(os.tmpdir(), `${tmpId}.mp4`);
+        const inExt = outMime.includes('webm') ? 'webm' : 'mp4';
+        const inPath = path.join(os.tmpdir(), `${tmpId}.${inExt}`);
+        const outPath = path.join(os.tmpdir(), `${tmpId}-out.mp4`);
         await fs.writeFile(inPath, videoBuffer);
         try {
-          await execFileAsync('ffmpeg', [
+          await execFileAsync(ffmpegPath, [
             '-y',
             '-i',
             inPath,
+            '-vf',
+            'scale=512:512',
             '-c:v',
             'libx264',
+            '-preset',
+            'veryfast',
             '-pix_fmt',
             'yuv420p',
             '-c:a',
             'aac',
+            '-b:a',
+            '96k',
             '-movflags',
             '+faststart',
             outPath,
           ]);
           videoBuffer = await fs.readFile(outPath);
           outMime = 'video/mp4';
-        } catch {
-          // Keep original buffer if transcoding fails
+        } catch (convErr) {
+          console.warn('Transcode video fallback ke buffer asli:', convErr.message);
         } finally {
           await fs.rm(inPath, { force: true }).catch(() => {});
           await fs.rm(outPath, { force: true }).catch(() => {});
         }
       }
 
-      const sent = await sock.sendMessage(toJid, {
+      const payload = {
         video: videoBuffer,
         mimetype: outMime.split(';')[0],
-      });
+        width: Number(width) || 512,
+        height: Number(height) || 512,
+      };
+      if (Number(seconds) > 0) {
+        payload.seconds = Number(seconds);
+      }
+      if (jpegThumbnailBase64 && typeof jpegThumbnailBase64 === 'string') {
+        payload.jpegThumbnail = Buffer.from(jpegThumbnailBase64, 'base64');
+      }
+
+      const sent = await sock.sendMessage(toJid, payload);
       rememberMessage(sent);
       return res.json({
         success: true,
         toJid,
         audioSent: true,
-        note: 'Video stiker bersuara dikirim ke chat WA Anda.',
+        note: 'Video stiker 1:1 bersuara dikirim ke chat WA Anda.',
       });
     }
 

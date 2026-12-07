@@ -47,6 +47,7 @@ export interface GeneratedSticker {
   durationMs?: number;
   frameCount?: number;
   qualityUsed: number;
+  thumbnailBase64?: string;
   audioBlob?: Blob;
   audioPreviewUrl?: string;
   audioSizeBytes?: number;

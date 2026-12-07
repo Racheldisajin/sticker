@@ -176,6 +176,12 @@ export function useWhatsappBot() {
             stickerBase64,
             videoBase64,
             videoMime: isVideoFile ? sticker.mimeType : undefined,
+            width: sticker.width,
+            height: sticker.height,
+            seconds: sticker.durationMs
+              ? Math.max(1, Math.round(sticker.durationMs / 1000))
+              : undefined,
+            jpegThumbnailBase64: sticker.thumbnailBase64,
             audioBase64,
           }),
         });
