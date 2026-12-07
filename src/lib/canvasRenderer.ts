@@ -590,12 +590,12 @@ export async function createTrayPngFromStickerBlob(blob: Blob): Promise<Blob> {
 }
 
 /**
- * Generates both the 96x96 PNG tray icon and 252x252 JPEG cover thumbnail required
+ * Generates both the 96x96 WebP tray icon and 252x252 JPEG cover thumbnail required
  * by WhatsApp native StickerPackMessage.
  */
 export async function createStickerPackThumbnails(
   blob: Blob,
-): Promise<{ trayPng: Blob; coverJpeg: Blob }> {
+): Promise<{ trayWebp: Blob; coverJpeg: Blob }> {
   const url = URL.createObjectURL(blob);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -621,11 +621,12 @@ export async function createStickerPackThumbnails(
     cCtx.fillRect(0, 0, 252, 252);
     cCtx.drawImage(img, 0, 0, 252, 252);
 
-    const [trayPng, coverJpeg] = await Promise.all([
+    const [trayWebp, coverJpeg] = await Promise.all([
       new Promise<Blob>((resolve, reject) => {
         trayCanvas.toBlob(
-          (b) => (b ? resolve(b) : reject(new Error('Gagal membuat tray PNG.'))),
-          'image/png',
+          (b) => (b ? resolve(b) : reject(new Error('Gagal membuat tray WebP.'))),
+          'image/webp',
+          0.9,
         );
       }),
       new Promise<Blob>((resolve, reject) => {
@@ -637,7 +638,7 @@ export async function createStickerPackThumbnails(
       }),
     ]);
 
-    return { trayPng, coverJpeg };
+    return { trayWebp, coverJpeg };
   } finally {
     URL.revokeObjectURL(url);
   }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { blobToBase64 } from '../lib/audioExtractor';
 import { createStickerPackThumbnails } from '../lib/canvasRenderer';
-import { GeneratedSticker, StickerPackMeta, WaSendMode } from '../types/sticker';
+import { GeneratedSticker, StickerPackMeta, WA_MIN_PACK_STICKERS, WaSendMode } from '../types/sticker';
 
 export interface BotStatusResponse {
   status: 'connecting' | 'qr' | 'connected' | 'disconnected';
@@ -15,7 +15,7 @@ export interface BotStatusResponse {
   botBuild?: number;
 }
 
-const EXPECTED_BOT_BUILD = 4;
+const EXPECTED_BOT_BUILD = 5;
 const DEFAULT_BOT_URL = 'http://localhost:3001';
 export const DEFAULT_CHANNEL_URL = 'https://whatsapp.com/channel/0029VbEV6PaDJ6H1FkyJs92t';
 
@@ -297,8 +297,10 @@ export function useWhatsappBot() {
         return false;
       }
       const webpStickers = stickers.filter((s) => s.fileExtension === 'webp').slice(0, 30);
-      if (webpStickers.length === 0) {
-        setConnectError('Paket stiker langsung WA membutuhkan stiker berformat .webp.');
+      if (webpStickers.length < WA_MIN_PACK_STICKERS) {
+        setConnectError(
+          `WhatsApp mewajibkan minimal ${WA_MIN_PACK_STICKERS} stiker .webp agar paket bisa disimpan di akun WA.`,
+        );
         return false;
       }
 
@@ -306,9 +308,9 @@ export function useWhatsappBot() {
       setConnectError(null);
       setSendNotice(null);
       try {
-        const { trayPng, coverJpeg } = await createStickerPackThumbnails(webpStickers[0].blob);
-        const [trayPngBase64, coverJpegBase64, ...encodedStickers] = await Promise.all([
-          blobToBase64(trayPng),
+        const { trayWebp, coverJpeg } = await createStickerPackThumbnails(webpStickers[0].blob);
+        const [trayWebpBase64, coverJpegBase64, ...encodedStickers] = await Promise.all([
+          blobToBase64(trayWebp),
           blobToBase64(coverJpeg),
           ...webpStickers.map(async (item, idx) => ({
             webpBase64: await blobToBase64(item.blob),
@@ -326,7 +328,7 @@ export function useWhatsappBot() {
             title: meta.title,
             author: meta.author,
             stickers: encodedStickers,
-            trayPngBase64,
+            trayWebpBase64,
             coverJpegBase64,
           }),
         });
@@ -343,10 +345,15 @@ export function useWhatsappBot() {
           throw new Error(data.error || `Gagal mengirim paket stiker (HTTP ${res.status}).`);
         }
 
+        const isOutdatedBot = (data.botBuild ?? botState?.botBuild ?? 0) < EXPECTED_BOT_BUILD;
+        const staleHint = isOutdatedBot
+          ? ' Server wa-bot perlu di-restart (Ctrl+C lalu npm start) agar format paket terbaru aktif.'
+          : '';
+
         setSendNotice(
           data.note
-            ? `${data.note} Buka chat WA Anda lalu ketuk Lihat Paket > Tambahkan ke stiker Anda.`
-            : `Paket ${webpStickers.length} stiker dikirim ke akun WA Anda.`,
+            ? `${data.note}${staleHint} Buka chat WA Anda lalu ketuk Lihat Paket > Tambahkan ke stiker Anda.`
+            : `Paket ${webpStickers.length} stiker dikirim ke akun WA Anda.${staleHint}`,
         );
         return true;
       } catch (err) {
@@ -358,7 +365,7 @@ export function useWhatsappBot() {
         setIsSending(false);
       }
     },
-    [normalizedUrl, buildHeaders],
+    [normalizedUrl, buildHeaders, botState?.botBuild],
   );
 
   return {

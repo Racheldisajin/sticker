@@ -1,4 +1,5 @@
 const { execFile } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
@@ -25,7 +26,7 @@ try {
 const PORT = Number(process.env.PORT || 3001);
 const BOT_API_TOKEN = (process.env.BOT_API_TOKEN || '').trim();
 const DEFAULT_BOT_PHONE = (process.env.BOT_PHONE || '085892753621').trim();
-const BOT_BUILD = 4;
+const BOT_BUILD = 5;
 const SESSION_DIR = path.join(__dirname, 'zapo_session');
 const DB_PATH = path.join(SESSION_DIR, 'zapo.sqlite');
 const MIME_AUDIO_STIKER = 'audio/ogg; codecs=opus';
@@ -1065,11 +1066,12 @@ app.post('/api/send-sticker-pack', async (req, res) => {
       });
     }
 
-    const { to, title, author, stickers, trayPngBase64, coverJpegBase64, caption } = req.body || {};
-    if (!Array.isArray(stickers) || stickers.length === 0) {
+    const { to, title, author, stickers, trayWebpBase64, trayPngBase64, coverJpegBase64, caption } =
+      req.body || {};
+    if (!Array.isArray(stickers) || stickers.length < 3) {
       return res.status(400).json({
         success: false,
-        error: 'Minimal harus ada 1 stiker di dalam paket.',
+        error: 'WhatsApp mewajibkan minimal 3 stiker dalam 1 paket agar bisa diunduh dan disimpan.',
       });
     }
 
@@ -1078,35 +1080,64 @@ app.post('/api/send-sticker-pack', async (req, res) => {
 
     const safeTitle = String(title || 'Paket Stiker WA').trim().slice(0, 64) || 'Paket Stiker WA';
     const safeAuthor = String(author || 'StikerWA').trim().slice(0, 64) || 'StikerWA';
-    const packId = `stikerwa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const packId = crypto.randomUUID();
 
-    const packStickers = [];
+    const decodedItems = [];
     for (let i = 0; i < Math.min(30, stickers.length); i++) {
       const item = stickers[i];
       if (!item?.webpBase64) continue;
-      let webpBuf = decodeBase64Payload(item.webpBase64);
-      webpBuf = await attachStickerExif(webpBuf, safeTitle, safeAuthor);
+      const webpBuf = decodeBase64Payload(item.webpBase64);
       const info = await getAnimatedWebpInfo(webpBuf);
+      decodedItems.push({
+        webpBuf,
+        isAnimated: Boolean(info.isAnimated || item.isAnimated),
+        emojis: Array.isArray(item.emojis) && item.emojis.length > 0 ? item.emojis : ['✨'],
+      });
+    }
+
+    if (decodedItems.length < 3) {
+      return res.status(400).json({
+        success: false,
+        error: 'Data WebP stiker valid kurang dari 3 stiker.',
+      });
+    }
+
+    // WhatsApp rejects packs that mix static and animated stickers
+    const anyAnimated = decodedItems.some((d) => d.isAnimated);
+    const packStickers = [];
+    let maxStickerBytes = 0;
+    for (let i = 0; i < decodedItems.length; i++) {
+      let buf = decodedItems[i].webpBuf;
+      if (anyAnimated && !decodedItems[i].isAnimated) {
+        buf = await wrapStaticWebpAsAnimated(buf, 1.5);
+      }
+      buf = await attachStickerExif(buf, safeTitle, safeAuthor);
+      maxStickerBytes = Math.max(maxStickerBytes, buf.length);
       packStickers.push({
         fileName: `${String(i + 1).padStart(2, '0')}.webp`,
-        media: new Uint8Array(webpBuf),
-        emojis: Array.isArray(item.emojis) && item.emojis.length > 0 ? item.emojis : ['✨'],
-        isAnimated: Boolean(item.isAnimated ?? info.isAnimated),
+        media: new Uint8Array(buf),
+        emojis: decodedItems[i].emojis,
+        isAnimated: anyAnimated,
         isLottie: false,
         mimetype: 'image/webp',
       });
     }
 
-    if (packStickers.length === 0) {
-      return res.status(400).json({
-        success: false,
-        error: 'Data WebP stiker di dalam paket tidak valid.',
-      });
-    }
+    // Native WhatsApp StickerPackMessage ZIP requires a WebP tray icon matching trayIconFileName
+    const trayRaw = trayWebpBase64
+      ? decodeBase64Payload(trayWebpBase64)
+      : trayPngBase64
+        ? decodeBase64Payload(trayPngBase64)
+        : null;
+    const isTrayWebp =
+      Boolean(trayWebpBase64) ||
+      (trayRaw &&
+        trayRaw.length >= 12 &&
+        trayRaw.toString('ascii', 0, 4) === 'RIFF' &&
+        trayRaw.toString('ascii', 8, 12) === 'WEBP');
+    const trayFileName = `${packId}.webp`;
+    const trayBytes = isTrayWebp ? new Uint8Array(trayRaw) : packStickers[0].media;
 
-    const trayBytes = trayPngBase64
-      ? new Uint8Array(decodeBase64Payload(trayPngBase64))
-      : packStickers[0].media;
     const coverBytes = coverJpegBase64
       ? new Uint8Array(decodeBase64Payload(coverJpegBase64))
       : undefined;
@@ -1125,7 +1156,7 @@ app.post('/api/send-sticker-pack', async (req, res) => {
       publisher: safeAuthor,
       stickers: packStickers,
       trayIcon: {
-        fileName: trayPngBase64 ? 'tray.png' : 'tray.webp',
+        fileName: trayFileName,
         media: trayBytes,
       },
       ...(coverBytes ? { coverThumbnail: coverBytes, thumbnailWidth: 252, thumbnailHeight: 252 } : {}),
@@ -1140,7 +1171,7 @@ app.post('/api/send-sticker-pack', async (req, res) => {
     }
 
     console.log(
-      `[SEND-PACK] build=${BOT_BUILD} target=${target.jid} channel=${target.isChannel} count=${packStickers.length} title="${safeTitle}"`,
+      `[SEND-PACK] build=${BOT_BUILD} target=${target.jid} channel=${target.isChannel} count=${packStickers.length} anim=${anyAnimated} maxStickerKB=${Math.round(maxStickerBytes / 1024)} trayKB=${Math.round(trayBytes.byteLength / 1024)} coverKB=${coverBytes ? Math.round(coverBytes.byteLength / 1024) : 0} title="${safeTitle}"`,
     );
 
     const destText = target.isChannel ? `saluran "${target.label}"` : 'chat WA Anda';
@@ -1149,7 +1180,7 @@ app.post('/api/send-sticker-pack', async (req, res) => {
       toJid: target.jid,
       packCount: packStickers.length,
       botBuild: BOT_BUILD,
-      note: `Paket "${safeTitle}" (${packStickers.length} stiker) dikirim langsung ke ${destText}.`,
+      note: `Paket "${safeTitle}" (${packStickers.length} stiker) dikirim ke ${destText}.`,
     });
   } catch (err) {
     console.error('Gagal mengirim paket stiker:', err);

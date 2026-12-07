@@ -303,15 +303,19 @@ async function encodeApngBufferToAnimatedWebp(
     frameCanvases.push({ canvas: outCanvas, delayMs });
   }
 
-  const passes: { quality: number; stride: number }[] = [
-    { quality: 0.8, stride: 1 },
-    { quality: 0.65, stride: 1 },
-    { quality: 0.5, stride: 1 },
+  const passes: { quality: number; stride: number; maxFrames?: number }[] = [
+    { quality: 0.78, stride: 1 },
+    { quality: 0.62, stride: 1 },
+    { quality: 0.48, stride: 1 },
     { quality: 0.36, stride: 1 },
-    { quality: 0.45, stride: 2 },
+    { quality: 0.44, stride: 2 },
     { quality: 0.3, stride: 2 },
-    { quality: 0.22, stride: 3 },
+    { quality: 0.24, stride: 3 },
+    { quality: 0.18, stride: 4, maxFrames: 12 },
+    { quality: 0.14, stride: 5, maxFrames: 8 },
   ];
+
+  const safeTargetBytes = Math.floor(WA_ANIMATED_MAX_BYTES * 0.94);
 
   let lastResult: {
     blob: Blob;
@@ -326,6 +330,7 @@ async function encodeApngBufferToAnimatedWebp(
 
     const sampled: { canvas: HTMLCanvasElement; delayMs: number }[] = [];
     for (let i = 0; i < frameCanvases.length; i += pass.stride) {
+      if (pass.maxFrames && sampled.length >= pass.maxFrames) break;
       let combinedDelay = 0;
       for (let k = i; k < Math.min(frameCanvases.length, i + pass.stride); k++) {
         combinedDelay += frameCanvases[k].delayMs;
@@ -355,7 +360,7 @@ async function encodeApngBufferToAnimatedWebp(
       isAnimated: true,
     };
 
-    if (blob.size <= WA_ANIMATED_MAX_BYTES) {
+    if (blob.size <= safeTargetBytes) {
       return lastResult;
     }
   }
