@@ -160,7 +160,7 @@ async function extractAudioViaVideoElement(
       setTimeout(resolve, 250);
     });
 
-    recorder.start(100);
+    recorder.start();
     await video.play();
 
     await new Promise<void>((resolve, reject) => {

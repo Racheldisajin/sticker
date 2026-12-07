@@ -79,6 +79,9 @@ export async function exportStickerVideo(
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
         audioCtx = new AudioCtx();
+        if (audioCtx.state === 'suspended') {
+          await audioCtx.resume().catch(() => {});
+        }
         const audioBuffer = await audioCtx.decodeAudioData((await audioBlob.arrayBuffer()).slice(0));
         totalDurationSec = Math.max(0.4, Math.min(10, audioBuffer.duration));
         const dest = audioCtx.createMediaStreamDestination();

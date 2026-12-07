@@ -58,6 +58,8 @@ export interface GeneratedSticker {
   trimStart?: number;
   trimEnd?: number;
   speed?: number;
+  hasCanvasEdits?: boolean;
+  hasCustomAudio?: boolean;
   createdAt: number;
 }
 
@@ -75,12 +77,12 @@ export const WA_MIN_PACK_STICKERS = 3;
 export const WA_MAX_PACK_STICKERS = 30;
 
 export const DEFAULT_EDIT_CONFIG: StickerEditConfig = {
-  shape: 'rounded',
-  fitMode: 'contain',
+  shape: 'none',
+  fitMode: 'cover',
   zoom: 1,
   offsetX: 0,
   offsetY: 0,
-  padding: 16,
+  padding: 0,
   bgRemovalMode: 'none',
   bgKeyColor: '#ffffff',
   bgTolerance: 28,

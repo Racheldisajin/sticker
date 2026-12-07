@@ -180,13 +180,27 @@ export function useWhatsappBot() {
       setSendNotice(null);
       try {
         const isVideoFile = sticker.fileExtension !== 'webp';
+        const canUseOriginalSource =
+          isVideoFile &&
+          !sticker.hasCanvasEdits &&
+          Boolean(sticker.sourceMediaFile) &&
+          (sticker.sourceMediaFile?.size ?? 0) <= 25 * 1024 * 1024;
+
         const stickerBase64 = isVideoFile ? null : await blobToBase64(sticker.blob);
-        const videoBase64 = isVideoFile ? await blobToBase64(sticker.blob) : null;
+        const videoBase64 = isVideoFile
+          ? await blobToBase64(canUseOriginalSource ? sticker.sourceMediaFile! : sticker.blob)
+          : null;
+        const videoMime = isVideoFile
+          ? canUseOriginalSource
+            ? sticker.sourceMediaFile?.type || 'video/mp4'
+            : sticker.mimeType
+          : undefined;
         const audioBase64 =
           sendAudioToo && sticker.audioBlob ? await blobToBase64(sticker.audioBlob) : null;
         const sourceAudioBase64 =
           isVideoFile &&
           sendAudioToo &&
+          !canUseOriginalSource &&
           !audioBase64 &&
           sticker.sourceMediaFile &&
           sticker.sourceMediaFile.size <= 25 * 1024 * 1024
@@ -201,7 +215,9 @@ export function useWhatsappBot() {
             sendMode,
             stickerBase64,
             videoBase64,
-            videoMime: isVideoFile ? sticker.mimeType : undefined,
+            videoMime,
+            isOriginalSource: canUseOriginalSource,
+            hasCustomAudio: Boolean(sticker.hasCustomAudio),
             width: sticker.width,
             height: sticker.height,
             seconds: sticker.durationMs
@@ -212,6 +228,8 @@ export function useWhatsappBot() {
             sourceAudioBase64,
             sourceAudioMime: sourceAudioBase64 ? sticker.sourceMediaFile?.type : undefined,
             trimStart: sticker.trimStart,
+            trimEnd: sticker.trimEnd,
+            speed: sticker.speed,
           }),
         });
 

@@ -255,6 +255,7 @@ export function App() {
     setErrorMsg(null);
     setShareNotice(null);
     bot.clearSendNotice();
+    resultAudioRef.current?.pause();
     setIsGenerating(true);
     setResultMuted(true);
 
@@ -343,6 +344,17 @@ export function App() {
           },
           controller.signal,
         );
+        const hasCanvasEdits =
+          config.shape !== 'none' ||
+          config.fitMode !== 'cover' ||
+          config.padding !== 0 ||
+          config.zoom !== 1 ||
+          config.offsetX !== 0 ||
+          config.offsetY !== 0 ||
+          config.bgRemovalMode !== 'none' ||
+          config.borderEnabled ||
+          config.topText.trim().length > 0 ||
+          config.bottomText.trim().length > 0;
         const previewUrl = URL.createObjectURL(result.blob);
         setGenerated((prev) => {
           if (prev && !packStickers.some((s) => s.id === prev.id)) {
@@ -366,10 +378,12 @@ export function App() {
             audioPreviewUrl,
             audioSizeBytes,
             audioDurationMs,
-            sourceMediaFile: config.includeAudio ? loadedMedia.file : undefined,
+            sourceMediaFile: loadedMedia.file,
             trimStart: config.trimStart,
             trimEnd: config.trimEnd,
             speed: config.speed,
+            hasCanvasEdits,
+            hasCustomAudio: Boolean(customAudioFile),
             createdAt: Date.now(),
           };
         });
@@ -391,19 +405,27 @@ export function App() {
     const nextMuted = !resultMuted;
     setResultMuted(nextMuted);
 
-    if (generated?.kind === 'video' && resultVideoRef.current) {
-      resultVideoRef.current.muted = nextMuted;
-      if (!nextMuted) {
-        resultVideoRef.current.currentTime = 0;
-        void resultVideoRef.current.play().catch(() => {});
+    if (generated?.audioPreviewUrl && resultAudioRef.current) {
+      if (resultVideoRef.current) {
+        resultVideoRef.current.muted = true;
       }
-    } else if (resultAudioRef.current) {
       if (nextMuted) {
         resultAudioRef.current.pause();
         resultAudioRef.current.currentTime = 0;
       } else {
-        resultAudioRef.current.currentTime = 0;
+        if (resultVideoRef.current && Number.isFinite(resultAudioRef.current.duration) && resultAudioRef.current.duration > 0) {
+          resultAudioRef.current.currentTime =
+            resultVideoRef.current.currentTime % resultAudioRef.current.duration;
+        } else {
+          resultAudioRef.current.currentTime = 0;
+        }
         void resultAudioRef.current.play().catch(() => {});
+      }
+    } else if (generated?.kind === 'video' && resultVideoRef.current) {
+      resultVideoRef.current.muted = nextMuted;
+      if (!nextMuted) {
+        resultVideoRef.current.currentTime = 0;
+        void resultVideoRef.current.play().catch(() => {});
       }
     }
   };
@@ -773,7 +795,11 @@ export function App() {
               </div>
 
               <div className="mt-4 flex flex-col items-center">
-                <div className="sticker-checkerboard relative h-[200px] w-[200px] overflow-hidden rounded-xl border border-[var(--border-hairline)]">
+                <div
+                  className={`relative h-[200px] w-[200px] overflow-hidden rounded-xl ${
+                    generated.kind === 'image' ? 'sticker-checkerboard' : 'bg-transparent'
+                  }`}
+                >
                   {generated.kind === 'video' ? (
                     <video
                       ref={resultVideoRef}
@@ -782,7 +808,7 @@ export function App() {
                       height={200}
                       autoPlay
                       loop
-                      muted={resultMuted}
+                      muted={generated.audioPreviewUrl ? true : resultMuted}
                       playsInline
                       aria-label="Hasil stiker video"
                       className="h-full w-full object-cover"
@@ -797,11 +823,12 @@ export function App() {
                     />
                   )}
 
-                  {generated.kind === 'image' && generated.audioPreviewUrl && (
+                  {generated.audioPreviewUrl && (
                     <audio
                       ref={resultAudioRef}
                       src={generated.audioPreviewUrl}
-                      onEnded={() => setResultMuted(true)}
+                      loop={generated.kind === 'video'}
+                      onEnded={generated.kind === 'image' ? () => setResultMuted(true) : undefined}
                       className="sr-only"
                     />
                   )}

@@ -142,7 +142,7 @@ function fieldMedia(up, mimetype) {
   };
 }
 
-async function getAnimatedWebpDuration(webpBuffer) {
+async function getAnimatedWebpInfo(webpBuffer) {
   try {
     const img = new webp.Image();
     await img.load(webpBuffer);
@@ -151,40 +151,81 @@ async function getAnimatedWebpDuration(webpBuffer) {
     return {
       isAnimated: Boolean(img.hasAnim || frames.length > 1),
       durationSec: totalMs > 0 ? totalMs / 1000 : 0,
+      width: img.width || 512,
+      height: img.height || 512,
     };
   } catch {
-    return { isAnimated: false, durationSec: 0 };
+    return { isAnimated: false, durationSec: 0, width: 512, height: 512 };
   }
 }
 
 /**
- * Wraps a static WebP photo into a 2-frame animated WebP lasting `seconds`
- * so WhatsApp Sound Sticker treats it as an animated sound sticker (Resbot GAMBAR_ANIMASI).
+ * Attaches official WhatsApp sticker pack EXIF metadata so clients recognize
+ * both static and animated Sound Stickers cleanly.
  */
-async function wrapStaticWebpAsAnimated(webpBuffer, seconds) {
+async function attachStickerExif(
+  webpBuffer,
+  packName = 'Stiker Harian WA',
+  author = 'StikerWA',
+) {
+  try {
+    const img = new webp.Image();
+    await img.load(webpBuffer);
+    const metadata = {
+      'sticker-pack-id': 'com.stikerwa.pack',
+      'sticker-pack-name': packName,
+      'sticker-pack-publisher': author,
+      emojis: ['🔊'],
+    };
+    const jsonBytes = Buffer.from(JSON.stringify(metadata), 'utf8');
+    const exifHeader = Buffer.from([
+      0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x41, 0x57, 0x07, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00,
+    ]);
+    exifHeader.writeUInt32LE(jsonBytes.length, 14);
+    img.exif = Buffer.concat([exifHeader, jsonBytes]);
+    const out = await img.save(null);
+    return Buffer.isBuffer(out) ? out : Buffer.from(out);
+  } catch {
+    return webpBuffer;
+  }
+}
+
+/**
+ * Wraps a static WebP photo into a 2-frame animated WebP lasting `targetSeconds`
+ * (always slightly longer than the audio) and attaches sticker EXIF.
+ */
+async function wrapStaticWebpAsAnimated(webpBuffer, targetSeconds) {
+  const totalMs = Math.max(1000, Math.ceil(Math.max(1, targetSeconds) * 1000));
   const frame = await webp.Image.generateFrame({
     buffer: webpBuffer,
-    delay: Math.max(250, Math.round((Math.max(1, seconds) * 1000) / 2)),
+    delay: Math.max(250, Math.ceil(totalMs / 2)),
   });
-  return await webp.Image.save(null, {
+  const saved = await webp.Image.save(null, {
     width: 512,
     height: 512,
     frames: [frame, { ...frame }],
     loops: 0,
     bgColor: [0, 0, 0, 0],
   });
+  return await attachStickerExif(Buffer.isBuffer(saved) ? saved : Buffer.from(saved));
 }
 
 /**
  * Extracts audio from MP4/WebM/WAV into OGG/Opus mono 48kHz with asetpts=N/SR/TB
  * (fixes negative PTS on AAC tracks that prevent WhatsApp from playing Sound Stickers).
  */
-async function extractOpusAudio(inputBuffer, inputExt, maxSeconds = 30, startSec = 0) {
+async function extractOpusAudio(inputBuffer, inputExt, maxSeconds = 30, startSec = 0, speed = 1) {
   const inPath = tmpFile(inputExt);
   const outPath = tmpFile('ogg');
   await fsp.writeFile(inPath, inputBuffer);
 
   try {
+    const safeSpeed = Math.max(0.5, Math.min(2, Number(speed) || 1));
+    const safeMax = Math.max(0.4, Number(maxSeconds) || 10);
+    const afFilter =
+      Math.abs(safeSpeed - 1) > 0.01 ? `atempo=${safeSpeed},asetpts=N/SR/TB` : 'asetpts=N/SR/TB';
+
     const args = ['-y'];
     if (startSec > 0) {
       args.push('-ss', String(startSec));
@@ -194,7 +235,7 @@ async function extractOpusAudio(inputBuffer, inputExt, maxSeconds = 30, startSec
       inPath,
       '-vn',
       '-af',
-      'asetpts=N/SR/TB',
+      afFilter,
       '-c:a',
       'libopus',
       '-ac',
@@ -204,7 +245,7 @@ async function extractOpusAudio(inputBuffer, inputExt, maxSeconds = 30, startSec
       '-b:a',
       '64k',
       '-t',
-      String(maxSeconds),
+      String(safeMax),
       '-f',
       'ogg',
       outPath,
@@ -215,8 +256,8 @@ async function extractOpusAudio(inputBuffer, inputExt, maxSeconds = 30, startSec
     const oggBuffer = await fsp.readFile(outPath);
     if (!oggBuffer.length) return null;
 
-    // Estimate duration via ffprobe/ffmpeg stderr or fallback to maxSeconds
-    let durationSec = maxSeconds;
+    // Estimate actual duration via ffmpeg stderr
+    let durationSec = safeMax;
     try {
       await execFileAsync(ffmpegPath, ['-i', outPath]);
     } catch (probeErr) {
@@ -245,10 +286,50 @@ async function extractOpusAudio(inputBuffer, inputExt, maxSeconds = 30, startSec
 }
 
 /**
- * Encodes an input video (MP4/WebM) into a 512x512 animated WebP sticker <= 460 KB
- * using Resbot's progressive fps/quality/duration ladder.
+ * Detects embedded dark letterbox/pillarbox bars on source videos so stickers
+ * don't inherit dark borders from screen-recorded or letterboxed clips.
  */
-async function encodeVideoToAnimatedWebp(inputBuffer, inputExt, requestedSeconds = 10) {
+async function detectBlackBorders(inPath) {
+  try {
+    let stderr = '';
+    try {
+      const res = await execFileAsync(ffmpegPath, [
+        '-hide_banner',
+        '-t',
+        '3',
+        '-i',
+        inPath,
+        '-vf',
+        'cropdetect=24:2:0',
+        '-an',
+        '-f',
+        'null',
+        '-',
+      ]);
+      stderr = String(res?.stderr || '');
+    } catch (err) {
+      stderr = String(err?.stderr || '');
+    }
+    const matches = [...stderr.matchAll(/crop=(\d+):(\d+):(\d+):(\d+)/g)];
+    const sizeMatch = stderr.match(/Video:.*?(\d{2,5})x(\d{2,5})/);
+    if (!matches.length || !sizeMatch) return '';
+    const [, w, h, x, y] = matches[matches.length - 1].map(Number);
+    const [W, H] = [Number(sizeMatch[1]), Number(sizeMatch[2])];
+    const significant = w * h < W * H * 0.95;
+    const reasonable = w >= W * 0.3 && h >= H * 0.3;
+    return significant && reasonable ? `crop=${w}:${h}:${x}:${y},` : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Encodes an input video (MP4/WebM) into a 512x512 animated WebP sticker <= 460 KB
+ * with WhatsApp sticker EXIF metadata.
+ */
+async function encodeVideoToAnimatedWebp(inputBuffer, inputExt, opts = {}) {
+  const { startSec = 0, requestedSeconds = 10, speed = 1, detectBorders = false } = opts;
+  const safeSpeed = Math.max(0.5, Math.min(2, Number(speed) || 1));
   const inPath = tmpFile(inputExt);
   await fsp.writeFile(inPath, inputBuffer);
 
@@ -265,18 +346,24 @@ async function encodeVideoToAnimatedWebp(inputBuffer, inputExt, requestedSeconds
   ];
 
   try {
+    const borderCrop = detectBorders ? await detectBlackBorders(inPath) : '';
+    const ptsPrefix = Math.abs(safeSpeed - 1) > 0.01 ? `setpts=PTS/${safeSpeed},` : '';
+
     let smallest = null;
     for (const p of presets) {
       const outPath = tmpFile('webp');
       try {
-        await execFileAsync(ffmpegPath, [
-          '-y',
+        const args = ['-y'];
+        if (startSec > 0) {
+          args.push('-ss', String(startSec));
+        }
+        args.push(
           '-i',
           inPath,
           '-vcodec',
           'libwebp',
           '-vf',
-          `crop='min(iw,ih)':'min(iw,ih)',scale=512:512,fps=${p.fps},format=yuva420p`,
+          `${ptsPrefix}${borderCrop}crop='min(iw,ih)':'min(iw,ih)',scale=512:512,fps=${p.fps},format=yuva420p`,
           '-lossless',
           '0',
           '-q:v',
@@ -286,17 +373,19 @@ async function encodeVideoToAnimatedWebp(inputBuffer, inputExt, requestedSeconds
           '-loop',
           '0',
           '-t',
-          String(Math.max(1, p.dur)),
+          String(Math.max(0.5, p.dur)),
           '-an',
           '-fps_mode',
           'passthrough',
           outPath,
-        ]);
+        );
+        await execFileAsync(ffmpegPath, args);
 
-        const buf = await fsp.readFile(outPath);
+        const rawBuf = await fsp.readFile(outPath);
+        const buf = await attachStickerExif(rawBuf);
         if (!smallest || buf.length < smallest.length) smallest = buf;
         if (buf.length > 0 && buf.length <= MAX_ANIMATED_WEBP_BYTES) {
-          const info = await getAnimatedWebpDuration(buf);
+          const info = await getAnimatedWebpInfo(buf);
           return {
             webpBuffer: buf,
             durationSec: info.durationSec > 0 ? info.durationSec : p.dur,
@@ -308,7 +397,7 @@ async function encodeVideoToAnimatedWebp(inputBuffer, inputExt, requestedSeconds
     }
 
     if (smallest && smallest.length <= 500 * 1024) {
-      const info = await getAnimatedWebpDuration(smallest);
+      const info = await getAnimatedWebpInfo(smallest);
       return {
         webpBuffer: smallest,
         durationSec: info.durationSec > 0 ? info.durationSec : 3,
@@ -531,6 +620,7 @@ async function startWhatsApp() {
 }
 
 async function sendSoundSticker(target, webpBuffer, isAnimated, audioResult) {
+  const { width, height } = await getAnimatedWebpInfo(webpBuffer);
   let audioMessage;
   if (audioResult?.oggBuffer) {
     const upAudio = await client.message.upload(audioResult.oggBuffer, {
@@ -551,8 +641,8 @@ async function sendSoundSticker(target, webpBuffer, isAnimated, audioResult) {
       type: 'sticker',
       media: webpBuffer,
       mimetype: 'image/webp',
-      width: 512,
-      height: 512,
+      width,
+      height,
       isAnimated: Boolean(isAnimated),
       ...(audioMessage ? { audioMessage } : {}),
     });
@@ -567,8 +657,8 @@ async function sendSoundSticker(target, webpBuffer, isAnimated, audioResult) {
 
     const stickerMessage = {
       ...fieldMedia(upSticker, 'image/webp'),
-      width: 512,
-      height: 512,
+      width,
+      height,
       isAnimated: true,
       audioMessage,
     };
@@ -581,8 +671,8 @@ async function sendSoundSticker(target, webpBuffer, isAnimated, audioResult) {
     type: 'sticker',
     media: webpBuffer,
     mimetype: 'image/webp',
-    width: 512,
-    height: 512,
+    width,
+    height,
     isAnimated: Boolean(isAnimated),
   });
   return { audioSent: false };
@@ -674,6 +764,8 @@ app.post('/api/send-sticker', async (req, res) => {
       stickerBase64,
       videoBase64,
       videoMime,
+      isOriginalSource,
+      hasCustomAudio,
       width,
       height,
       seconds,
@@ -682,6 +774,8 @@ app.post('/api/send-sticker', async (req, res) => {
       sourceAudioBase64,
       sourceAudioMime,
       trimStart,
+      trimEnd,
+      speed,
     } = req.body || {};
     if (!stickerBase64 && !videoBase64) {
       return res.status(400).json({
@@ -704,18 +798,24 @@ app.post('/api/send-sticker', async (req, res) => {
       }
       const videoBuffer = decodeBase64Payload(videoBase64);
       const inExt = detectVideoExtension(videoBuffer, videoMime);
-      const maxDur = Math.min(30, Math.max(2, Number(seconds) || 10));
+      const safeStart = Math.max(0, Number(trimStart) || 0);
+      const safeEnd = Number(trimEnd) || 0;
+      const safeSpeed = Math.max(0.5, Math.min(2, Number(speed) || 1));
+      const clipSpan = safeEnd > safeStart ? (safeEnd - safeStart) / safeSpeed : Number(seconds) || 10;
+      const maxDur = Math.min(30, Math.max(0.5, clipSpan));
 
       let extraAudioBuf = null;
       let extraAudioExt = 'wav';
       let extraStart = 0;
+      let extraSpeed = 1;
       if (audioBase64 && typeof audioBase64 === 'string') {
         extraAudioBuf = decodeBase64Payload(audioBase64);
         extraAudioExt = 'wav';
       } else if (sourceAudioBase64 && typeof sourceAudioBase64 === 'string') {
         extraAudioBuf = decodeBase64Payload(sourceAudioBase64);
         extraAudioExt = detectVideoExtension(extraAudioBuf, sourceAudioMime || 'video/mp4');
-        extraStart = Math.max(0, Number(trimStart) || 0);
+        extraStart = safeStart;
+        extraSpeed = safeSpeed;
       }
 
       if (useSquareVideoMode) {
@@ -757,19 +857,54 @@ app.post('/api/send-sticker', async (req, res) => {
         });
       }
 
-      const { webpBuffer, durationSec } = await encodeVideoToAnimatedWebp(
-        videoBuffer,
-        inExt,
-        maxDur,
-      );
-      let audioResult = await extractOpusAudio(videoBuffer, inExt, durationSec);
-      if (!audioResult && extraAudioBuf) {
-        audioResult = await extractOpusAudio(extraAudioBuf, extraAudioExt, durationSec, extraStart);
+      const { webpBuffer, durationSec } = await encodeVideoToAnimatedWebp(videoBuffer, inExt, {
+        startSec: isOriginalSource ? safeStart : 0,
+        requestedSeconds: maxDur,
+        speed: isOriginalSource ? safeSpeed : 1,
+        detectBorders: Boolean(isOriginalSource),
+      });
+
+      // Audio MUST NOT exceed sticker duration (WhatsApp rejects playback if audio > sticker)
+      const safeAudioLimit = Math.max(0.4, durationSec - 0.05);
+      let audioResult = null;
+      if (hasCustomAudio && extraAudioBuf) {
+        audioResult = await extractOpusAudio(extraAudioBuf, extraAudioExt, safeAudioLimit, 0, 1);
+      } else if (isOriginalSource) {
+        audioResult = await extractOpusAudio(
+          videoBuffer,
+          inExt,
+          safeAudioLimit,
+          safeStart,
+          safeSpeed,
+        );
+        if (!audioResult && extraAudioBuf) {
+          audioResult = await extractOpusAudio(
+            extraAudioBuf,
+            extraAudioExt,
+            safeAudioLimit,
+            extraStart,
+            extraSpeed,
+          );
+        }
+      } else {
+        // Canvas-edited WebM: prefer clean pre-extracted WAV / original source over MediaRecorder Opus
+        if (extraAudioBuf) {
+          audioResult = await extractOpusAudio(
+            extraAudioBuf,
+            extraAudioExt,
+            safeAudioLimit,
+            extraStart,
+            extraSpeed,
+          );
+        }
+        if (!audioResult) {
+          audioResult = await extractOpusAudio(videoBuffer, inExt, safeAudioLimit, 0, 1);
+        }
       }
 
       const { audioSent } = await sendSoundSticker(target, webpBuffer, true, audioResult);
       console.log(
-        `[SEND] mode=sound-sticker target=${target.jid} channel=${target.isChannel} webp=${webpBuffer.length}B audio=${audioSent ? `${audioResult.seconds}s` : 'none'}`,
+        `[SEND] mode=sound-sticker target=${target.jid} channel=${target.isChannel} orig=${Boolean(isOriginalSource)} webp=${webpBuffer.length}B dur=${durationSec.toFixed(2)}s audio=${audioSent ? `${audioResult.durationSec.toFixed(2)}s` : 'none'}`,
       );
       const destText = target.isChannel ? `saluran "${target.label}"` : 'chat WA Anda';
       return res.json({
@@ -783,19 +918,19 @@ app.post('/api/send-sticker', async (req, res) => {
     }
 
     // Path 2: Photo WebP (with optional custom WAV audio -> Sound Sticker)
-    let webpBuffer = decodeBase64Payload(stickerBase64);
+    let webpBuffer = await attachStickerExif(decodeBase64Payload(stickerBase64));
     let audioResult = null;
     let isAnimated = false;
 
     if (audioBase64 && typeof audioBase64 === 'string' && ffmpegAvailable) {
       const wavBuffer = decodeBase64Payload(audioBase64);
-      audioResult = await extractOpusAudio(wavBuffer, 'wav', 30);
+      audioResult = await extractOpusAudio(wavBuffer, 'wav', 30, 0, 1);
       if (audioResult) {
-        webpBuffer = await wrapStaticWebpAsAnimated(webpBuffer, audioResult.seconds);
+        webpBuffer = await wrapStaticWebpAsAnimated(webpBuffer, audioResult.durationSec + 0.25);
         isAnimated = true;
       }
     } else {
-      const info = await getAnimatedWebpDuration(webpBuffer);
+      const info = await getAnimatedWebpInfo(webpBuffer);
       isAnimated = info.isAnimated;
     }
 
