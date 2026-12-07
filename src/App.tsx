@@ -537,6 +537,20 @@ export function App() {
     }
   };
 
+  const handleLineSendPackBatch = async (
+    stickers: GeneratedSticker[],
+    meta: { title: string; author: string },
+  ) => {
+    const nextMeta = {
+      title: meta.title.slice(0, 64) || 'Paket Stiker LINE',
+      author: meta.author.slice(0, 64) || 'StikerWA',
+    };
+    setPackMeta(nextMeta);
+    setPackStickers(stickers);
+    setPackError(null);
+    return await bot.sendStickerPackToWa(stickers, nextMeta, 'self');
+  };
+
   const hasAudioInResult = Boolean(
     generated && (generated.audioPreviewUrl || (generated.kind === 'video' && generated.audioBlob)),
   );
@@ -716,8 +730,10 @@ export function App() {
           {modeTab === 'line' ? (
             <LineStickerPanel
               botUrl={bot.botUrl}
+              botConnected={bot.isConnected}
               onGeneratedSingle={handleLineGeneratedSingle}
               onExportPackBatch={handleLineExportPackBatch}
+              onSendPackBatch={handleLineSendPackBatch}
               onError={setErrorMsg}
             />
           ) : (
@@ -1111,6 +1127,7 @@ export function App() {
         }}
         onDownloadSingle={handleDownloadSticker}
         onExportPack={() => void handleExportPack()}
+        onSendPackToWa={() => void bot.sendStickerPackToWa(packStickers, packMeta, 'self')}
         isExportingPack={isExportingPack}
         packError={packError}
         onClose={() => setSettingsOpen(false)}

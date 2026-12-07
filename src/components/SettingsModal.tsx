@@ -45,6 +45,7 @@ interface SettingsModalProps {
   onClearPack: () => void;
   onDownloadSingle: (sticker: GeneratedSticker) => void;
   onExportPack: () => void;
+  onSendPackToWa: () => void;
   isExportingPack: boolean;
   packError: string | null;
   onClose: () => void;
@@ -88,6 +89,7 @@ export function SettingsModal({
   onClearPack,
   onDownloadSingle,
   onExportPack,
+  onSendPackToWa,
   isExportingPack,
   packError,
   onClose,
@@ -236,6 +238,10 @@ export function SettingsModal({
               onExportPack={onExportPack}
               isExportingPack={isExportingPack}
               packError={packError}
+              botConnected={botState?.status === 'connected'}
+              isSendingPack={isSending}
+              onSendPackToWa={onSendPackToWa}
+              sendPackNotice={sendNotice}
             />
           </div>
         )}

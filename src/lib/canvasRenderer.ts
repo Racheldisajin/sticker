@@ -589,6 +589,60 @@ export async function createTrayPngFromStickerBlob(blob: Blob): Promise<Blob> {
   }
 }
 
+/**
+ * Generates both the 96x96 PNG tray icon and 252x252 JPEG cover thumbnail required
+ * by WhatsApp native StickerPackMessage.
+ */
+export async function createStickerPackThumbnails(
+  blob: Blob,
+): Promise<{ trayPng: Blob; coverJpeg: Blob }> {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Gagal membuat thumbnail paket stiker.'));
+      el.src = url;
+    });
+
+    const trayCanvas = document.createElement('canvas');
+    trayCanvas.width = WA_TRAY_SIZE;
+    trayCanvas.height = WA_TRAY_SIZE;
+    const tCtx = trayCanvas.getContext('2d');
+    if (!tCtx) throw new Error('Kanvas 2D tidak tersedia.');
+    tCtx.drawImage(img, 0, 0, WA_TRAY_SIZE, WA_TRAY_SIZE);
+
+    const coverCanvas = document.createElement('canvas');
+    coverCanvas.width = 252;
+    coverCanvas.height = 252;
+    const cCtx = coverCanvas.getContext('2d');
+    if (!cCtx) throw new Error('Kanvas 2D tidak tersedia.');
+    cCtx.fillStyle = '#ffffff';
+    cCtx.fillRect(0, 0, 252, 252);
+    cCtx.drawImage(img, 0, 0, 252, 252);
+
+    const [trayPng, coverJpeg] = await Promise.all([
+      new Promise<Blob>((resolve, reject) => {
+        trayCanvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('Gagal membuat tray PNG.'))),
+          'image/png',
+        );
+      }),
+      new Promise<Blob>((resolve, reject) => {
+        coverCanvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('Gagal membuat cover JPEG.'))),
+          'image/jpeg',
+          0.85,
+        );
+      }),
+    ]);
+
+    return { trayPng, coverJpeg };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const kb = bytes / 1024;

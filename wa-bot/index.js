@@ -25,7 +25,7 @@ try {
 const PORT = Number(process.env.PORT || 3001);
 const BOT_API_TOKEN = (process.env.BOT_API_TOKEN || '').trim();
 const DEFAULT_BOT_PHONE = (process.env.BOT_PHONE || '085892753621').trim();
-const BOT_BUILD = 3;
+const BOT_BUILD = 4;
 const SESSION_DIR = path.join(__dirname, 'zapo_session');
 const DB_PATH = path.join(SESSION_DIR, 'zapo.sqlite');
 const MIME_AUDIO_STIKER = 'audio/ogg; codecs=opus';
@@ -772,7 +772,7 @@ async function sendSoundSticker(target, webpBuffer, isAnimated, audioResult) {
 
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: '50mb' }));
+app.use(express.json({ limit: '100mb' }));
 
 app.use((req, res, next) => {
   if (!BOT_API_TOKEN) return next();
@@ -1052,6 +1052,110 @@ app.post('/api/send-sticker', async (req, res) => {
     return res.status(500).json({
       success: false,
       error: err.message || 'Gagal mengirim stiker ke WhatsApp.',
+    });
+  }
+});
+
+app.post('/api/send-sticker-pack', async (req, res) => {
+  try {
+    if (!client || connectionStatus !== 'connected') {
+      return res.status(400).json({
+        success: false,
+        error: 'Akun WhatsApp belum terhubung. Tautkan bot WA terlebih dahulu.',
+      });
+    }
+
+    const { to, title, author, stickers, trayPngBase64, coverJpegBase64, caption } = req.body || {};
+    if (!Array.isArray(stickers) || stickers.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Minimal harus ada 1 stiker di dalam paket.',
+      });
+    }
+
+    const creds = client.getCredentials?.() ?? client.auth?.getCurrentCredentials?.() ?? null;
+    const target = await resolveTargetRecipient(to || 'self', creds?.meJid || connectedUser?.id);
+
+    const safeTitle = String(title || 'Paket Stiker WA').trim().slice(0, 64) || 'Paket Stiker WA';
+    const safeAuthor = String(author || 'StikerWA').trim().slice(0, 64) || 'StikerWA';
+    const packId = `stikerwa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    const packStickers = [];
+    for (let i = 0; i < Math.min(30, stickers.length); i++) {
+      const item = stickers[i];
+      if (!item?.webpBase64) continue;
+      let webpBuf = decodeBase64Payload(item.webpBase64);
+      webpBuf = await attachStickerExif(webpBuf, safeTitle, safeAuthor);
+      const info = await getAnimatedWebpInfo(webpBuf);
+      packStickers.push({
+        fileName: `${String(i + 1).padStart(2, '0')}.webp`,
+        media: new Uint8Array(webpBuf),
+        emojis: Array.isArray(item.emojis) && item.emojis.length > 0 ? item.emojis : ['✨'],
+        isAnimated: Boolean(item.isAnimated ?? info.isAnimated),
+        isLottie: false,
+        mimetype: 'image/webp',
+      });
+    }
+
+    if (packStickers.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Data WebP stiker di dalam paket tidak valid.',
+      });
+    }
+
+    const trayBytes = trayPngBase64
+      ? new Uint8Array(decodeBase64Payload(trayPngBase64))
+      : packStickers[0].media;
+    const coverBytes = coverJpegBase64
+      ? new Uint8Array(decodeBase64Payload(coverJpegBase64))
+      : undefined;
+
+    if (!target.isChannel && !coverBytes) {
+      return res.status(400).json({
+        success: false,
+        error: 'Cover thumbnail paket stiker (JPEG) tidak ditemukan.',
+      });
+    }
+
+    const packPayload = {
+      type: 'sticker-pack',
+      stickerPackId: packId,
+      name: safeTitle,
+      publisher: safeAuthor,
+      stickers: packStickers,
+      trayIcon: {
+        fileName: trayPngBase64 ? 'tray.png' : 'tray.webp',
+        media: trayBytes,
+      },
+      ...(coverBytes ? { coverThumbnail: coverBytes, thumbnailWidth: 252, thumbnailHeight: 252 } : {}),
+      ...(caption ? { caption: String(caption).slice(0, 200) } : {}),
+      packDescription: `${safeTitle} oleh ${safeAuthor}`,
+    };
+
+    if (target.isChannel) {
+      await client.newsletter.send(target.jid, packPayload);
+    } else {
+      await client.message.send(target.jid, packPayload);
+    }
+
+    console.log(
+      `[SEND-PACK] build=${BOT_BUILD} target=${target.jid} channel=${target.isChannel} count=${packStickers.length} title="${safeTitle}"`,
+    );
+
+    const destText = target.isChannel ? `saluran "${target.label}"` : 'chat WA Anda';
+    return res.json({
+      success: true,
+      toJid: target.jid,
+      packCount: packStickers.length,
+      botBuild: BOT_BUILD,
+      note: `Paket "${safeTitle}" (${packStickers.length} stiker) dikirim langsung ke ${destText}.`,
+    });
+  } catch (err) {
+    console.error('Gagal mengirim paket stiker:', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Gagal mengirim paket stiker ke WhatsApp.',
     });
   }
 });

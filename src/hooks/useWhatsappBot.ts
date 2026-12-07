@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { blobToBase64 } from '../lib/audioExtractor';
-import { GeneratedSticker, WaSendMode } from '../types/sticker';
+import { createStickerPackThumbnails } from '../lib/canvasRenderer';
+import { GeneratedSticker, StickerPackMeta, WaSendMode } from '../types/sticker';
 
 export interface BotStatusResponse {
   status: 'connecting' | 'qr' | 'connected' | 'disconnected';
@@ -14,7 +15,7 @@ export interface BotStatusResponse {
   botBuild?: number;
 }
 
-const EXPECTED_BOT_BUILD = 3;
+const EXPECTED_BOT_BUILD = 4;
 const DEFAULT_BOT_URL = 'http://localhost:3001';
 export const DEFAULT_CHANNEL_URL = 'https://whatsapp.com/channel/0029VbEV6PaDJ6H1FkyJs92t';
 
@@ -272,6 +273,82 @@ export function useWhatsappBot() {
     [normalizedUrl, buildHeaders, sendMode, botState?.botBuild],
   );
 
+  const sendStickerPackToWa = useCallback(
+    async (stickers: GeneratedSticker[], meta: StickerPackMeta, targetPhone = 'self') => {
+      if (stickers.length === 0) {
+        setConnectError('Minimal harus ada 1 stiker di paket sebelum dikirim ke WA.');
+        return false;
+      }
+      const webpStickers = stickers.filter((s) => s.fileExtension === 'webp').slice(0, 30);
+      if (webpStickers.length === 0) {
+        setConnectError('Paket stiker langsung WA membutuhkan stiker berformat .webp.');
+        return false;
+      }
+
+      setIsSending(true);
+      setConnectError(null);
+      setSendNotice(null);
+      try {
+        const { trayPng, coverJpeg } = await createStickerPackThumbnails(webpStickers[0].blob);
+        const [trayPngBase64, coverJpegBase64, ...encodedStickers] = await Promise.all([
+          blobToBase64(trayPng),
+          blobToBase64(coverJpeg),
+          ...webpStickers.map(async (item, idx) => ({
+            webpBase64: await blobToBase64(item.blob),
+            fileName: `${String(idx + 1).padStart(2, '0')}.webp`,
+            emojis: ['✨'],
+            isAnimated: item.kind === 'video',
+          })),
+        ]);
+
+        const res = await fetch(`${normalizedUrl}/api/send-sticker-pack`, {
+          method: 'POST',
+          headers: buildHeaders(),
+          body: JSON.stringify({
+            to: targetPhone.trim() || 'self',
+            title: meta.title,
+            author: meta.author,
+            stickers: encodedStickers,
+            trayPngBase64,
+            coverJpegBase64,
+          }),
+        });
+
+        const data = (await res.json()) as {
+          success?: boolean;
+          error?: string;
+          packCount?: number;
+          botBuild?: number;
+          note?: string;
+        };
+
+        if (!res.ok || !data.success) {
+          if (res.status === 404) {
+            throw new Error(
+              'Endpoint kirim paket belum aktif. Restart terminal wa-bot (Ctrl+C lalu npm start).',
+            );
+          }
+          throw new Error(data.error || `Gagal mengirim paket stiker (HTTP ${res.status}).`);
+        }
+
+        setSendNotice(
+          data.note
+            ? `${data.note} Buka chat WA Anda lalu ketuk Lihat Paket > Tambahkan ke stiker Anda.`
+            : `Paket ${webpStickers.length} stiker dikirim ke akun WA Anda.`,
+        );
+        return true;
+      } catch (err) {
+        setConnectError(
+          err instanceof Error ? err.message : 'Gagal mengirim paket stiker ke WhatsApp.',
+        );
+        return false;
+      } finally {
+        setIsSending(false);
+      }
+    },
+    [normalizedUrl, buildHeaders],
+  );
+
   return {
     botUrl,
     setBotUrl,
@@ -294,5 +371,6 @@ export function useWhatsappBot() {
     requestPairingCode,
     logout,
     sendStickerToWa,
+    sendStickerPackToWa,
   };
 }

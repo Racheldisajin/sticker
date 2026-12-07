@@ -9,11 +9,16 @@ import { GeneratedSticker, WA_MAX_PACK_STICKERS } from '../types/sticker';
 
 interface LineStickerPanelProps {
   botUrl: string;
+  botConnected: boolean;
   onGeneratedSingle: (sticker: GeneratedSticker) => void;
   onExportPackBatch: (
     stickers: GeneratedSticker[],
     meta: { title: string; author: string },
   ) => Promise<void>;
+  onSendPackBatch: (
+    stickers: GeneratedSticker[],
+    meta: { title: string; author: string },
+  ) => Promise<boolean>;
   onError: (msg: string | null) => void;
 }
 
@@ -25,8 +30,10 @@ const SAMPLE_LINKS = [
 
 export function LineStickerPanel({
   botUrl,
+  botConnected,
   onGeneratedSingle,
   onExportPackBatch,
+  onSendPackBatch,
   onError,
 }: LineStickerPanelProps) {
   const [urlInput, setUrlInput] = useState('');
@@ -34,7 +41,7 @@ export function LineStickerPanel({
   const [pack, setPack] = useState<LineStickerPack | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [includeSound, setIncludeSound] = useState(true);
-  const [busyAction, setBusyAction] = useState<'single' | 'batch' | null>(null);
+  const [busyAction, setBusyAction] = useState<'single' | 'batch-export' | 'batch-wa' | null>(null);
   const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
   const [packSuccessMsg, setPackSuccessMsg] = useState<string | null>(null);
 
@@ -90,54 +97,67 @@ export function LineStickerPanel({
     }
   };
 
-  const handleBuildFullPack = async () => {
+  const convertPackStickers = async (signal: AbortSignal): Promise<GeneratedSticker[]> => {
+    if (!pack || pack.stickers.length === 0) return [];
+    const items = pack.stickers.slice(0, WA_MAX_PACK_STICKERS);
+    setBatchProgress({ done: 0, total: items.length });
+
+    const results: (GeneratedSticker | null)[] = new Array(items.length).fill(null);
+    let cursor = 0;
+    let finished = 0;
+
+    const worker = async () => {
+      while (cursor < items.length) {
+        if (signal.aborted) {
+          throw new DOMException('Proses dibatalkan', 'AbortError');
+        }
+        const idx = cursor++;
+        const converted = await convertLineItemToSticker(pack, items[idx], {
+          includeSound,
+          signal,
+        });
+        results[idx] = converted;
+        finished += 1;
+        setBatchProgress({ done: finished, total: items.length });
+      }
+    };
+
+    await Promise.all([worker(), worker()]);
+    const finalStickers = results.filter((s): s is GeneratedSticker => s !== null);
+    if (finalStickers.length === 0) {
+      throw new Error('Tidak ada stiker LINE yang berhasil dikonversi.');
+    }
+    return finalStickers;
+  };
+
+  const handleBuildFullPack = async (mode: 'export' | 'wa') => {
     if (!pack || pack.stickers.length === 0) return;
     onError(null);
     setPackSuccessMsg(null);
-    setBusyAction('batch');
-    const items = pack.stickers.slice(0, WA_MAX_PACK_STICKERS);
-    setBatchProgress({ done: 0, total: items.length });
+    setBusyAction(mode === 'wa' ? 'batch-wa' : 'batch-export');
 
     const controller = new AbortController();
     abortRef.current = controller;
 
     try {
-      const results: (GeneratedSticker | null)[] = new Array(items.length).fill(null);
-      let cursor = 0;
-      let finished = 0;
+      const finalStickers = await convertPackStickers(controller.signal);
+      const meta = { title: pack.title, author: pack.author };
 
-      const worker = async () => {
-        while (cursor < items.length) {
-          if (controller.signal.aborted) {
-            throw new DOMException('Proses dibatalkan', 'AbortError');
-          }
-          const idx = cursor++;
-          const converted = await convertLineItemToSticker(pack, items[idx], {
-            includeSound,
-            signal: controller.signal,
-          });
-          results[idx] = converted;
-          finished += 1;
-          setBatchProgress({ done: finished, total: items.length });
+      if (mode === 'wa') {
+        const sent = await onSendPackBatch(finalStickers, meta);
+        onGeneratedSingle(finalStickers[0]);
+        if (sent) {
+          setPackSuccessMsg(
+            `Paket ${finalStickers.length} stiker sudah dikirim langsung ke WA Anda. Ketuk paket di WhatsApp untuk menambahkannya.`,
+          );
         }
-      };
-
-      await Promise.all([worker(), worker()]);
-
-      const finalStickers = results.filter((s): s is GeneratedSticker => s !== null);
-      if (finalStickers.length === 0) {
-        throw new Error('Tidak ada stiker LINE yang berhasil dikonversi.');
+      } else {
+        await onExportPackBatch(finalStickers, meta);
+        onGeneratedSingle(finalStickers[0]);
+        setPackSuccessMsg(
+          `Berhasil membuat paket ${finalStickers.length} stiker (.wastickers).`,
+        );
       }
-
-      await onExportPackBatch(finalStickers, {
-        title: pack.title,
-        author: pack.author,
-      });
-
-      onGeneratedSingle(finalStickers[0]);
-      setPackSuccessMsg(
-        `Berhasil membuat paket ${finalStickers.length} stiker (.wastickers) dan siap ditambahkan ke WA.`,
-      );
     } catch (err) {
       if (!(err instanceof DOMException && err.name === 'AbortError')) {
         onError(err instanceof Error ? err.message : 'Gagal membuat paket stiker LINE.');
@@ -273,12 +293,12 @@ export function LineStickerPanel({
             })}
           </div>
 
-          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="mt-3 space-y-2">
             {busyAction ? (
               <button
                 type="button"
                 onClick={() => abortRef.current?.abort()}
-                className="min-h-[48px] w-full rounded-lg border border-red-400 text-sm font-bold text-red-500 hover:bg-red-500/10 sm:col-span-2"
+                className="min-h-[48px] w-full rounded-lg border border-red-400 text-sm font-bold text-red-500 hover:bg-red-500/10"
               >
                 {batchProgress
                   ? `Batal (Mengonversi ${batchProgress.done}/${batchProgress.total} stiker...)`
@@ -286,21 +306,33 @@ export function LineStickerPanel({
               </button>
             ) : (
               <>
-                <button
-                  type="button"
-                  onClick={handleGenerateSingle}
-                  disabled={!selectedItem}
-                  className="min-h-[48px] rounded-lg bg-[#2563eb] px-4 text-xs font-bold text-white transition-colors hover:bg-[#1d4ed8] disabled:opacity-50 sm:text-sm"
-                >
-                  Generate Stiker Ini
-                </button>
-                <button
-                  type="button"
-                  onClick={handleBuildFullPack}
-                  className="min-h-[48px] rounded-lg border border-[var(--accent-bg)] bg-[var(--accent-soft)] px-4 text-xs font-bold text-[var(--accent-soft-fg)] transition-opacity hover:opacity-90 sm:text-sm"
-                >
-                  Buat Paket WA ({Math.min(pack.stickers.length, WA_MAX_PACK_STICKERS)})
-                </button>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={handleGenerateSingle}
+                    disabled={!selectedItem}
+                    className="min-h-[48px] rounded-lg bg-[#2563eb] px-4 text-xs font-bold text-white transition-colors hover:bg-[#1d4ed8] disabled:opacity-50 sm:text-sm"
+                  >
+                    Generate Stiker Ini
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleBuildFullPack('export')}
+                    className="min-h-[48px] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 text-xs font-bold hover:bg-[var(--bg-subtle)] sm:text-sm"
+                  >
+                    Unduh .wastickers ({Math.min(pack.stickers.length, WA_MAX_PACK_STICKERS)})
+                  </button>
+                </div>
+
+                {botConnected && (
+                  <button
+                    type="button"
+                    onClick={() => void handleBuildFullPack('wa')}
+                    className="min-h-[48px] w-full rounded-lg bg-[var(--accent-bg)] px-4 text-xs font-bold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] sm:text-sm"
+                  >
+                    Kirim Paket Langsung ke WA Saya ({Math.min(pack.stickers.length, WA_MAX_PACK_STICKERS)} stiker)
+                  </button>
+                )}
               </>
             )}
           </div>

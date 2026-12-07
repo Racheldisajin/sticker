@@ -16,6 +16,10 @@ interface PackDrawerProps {
   onExportPack: () => void;
   isExportingPack: boolean;
   packError: string | null;
+  botConnected?: boolean;
+  isSendingPack?: boolean;
+  onSendPackToWa?: () => void;
+  sendPackNotice?: string | null;
 }
 
 export function PackDrawer({
@@ -28,6 +32,10 @@ export function PackDrawer({
   onExportPack,
   isExportingPack,
   packError,
+  botConnected = false,
+  isSendingPack = false,
+  onSendPackToWa,
+  sendPackNotice,
 }: PackDrawerProps) {
   const staticCount = stickers.filter((s) => s.kind === 'image').length;
   const animatedCount = stickers.filter((s) => s.kind === 'video').length;
@@ -64,12 +72,35 @@ export function PackDrawer({
             type="button"
             onClick={onExportPack}
             disabled={stickers.length === 0 || isExportingPack}
-            className="min-h-[44px] rounded-md bg-[var(--accent-bg)] px-4 text-sm font-semibold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
+            className="min-h-[44px] rounded-md border border-[var(--border-hairline)] bg-[var(--bg-page)] px-4 text-sm font-semibold hover:bg-[var(--bg-subtle)] disabled:opacity-50"
           >
-            {isExportingPack ? 'Membuat .wastickers...' : 'Ekspor Paket (.wastickers)'}
+            {isExportingPack ? 'Membuat .wastickers...' : 'Unduh .wastickers'}
           </button>
+          {onSendPackToWa && (
+            <button
+              type="button"
+              onClick={onSendPackToWa}
+              disabled={stickers.length === 0 || isSendingPack || !botConnected}
+              className="min-h-[44px] rounded-md bg-[var(--accent-bg)] px-4 text-sm font-semibold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
+            >
+              {isSendingPack
+                ? 'Mengirim Paket...'
+                : botConnected
+                  ? 'Kirim Paket ke WA Saya'
+                  : 'Bot WA Offline'}
+            </button>
+          )}
         </div>
       </div>
+
+      {sendPackNotice && (
+        <div
+          role="status"
+          className="mt-4 rounded-md border border-teal-300 bg-teal-50 px-3.5 py-2.5 text-xs font-medium text-teal-900 dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-200"
+        >
+          {sendPackNotice}
+        </div>
+      )}
 
       {packError && (
         <div
