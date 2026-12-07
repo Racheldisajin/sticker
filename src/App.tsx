@@ -1,6 +1,7 @@
 import { ChangeEvent, DragEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { AddToWaModal } from './components/AddToWaModal';
 import { GuideModal } from './components/GuideModal';
+import { LineStickerPanel } from './components/LineStickerPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { useWhatsappBot } from './hooks/useWhatsappBot';
 import { extractAudioClipFromMedia } from './lib/audioExtractor';
@@ -60,7 +61,7 @@ export function App() {
     return saved ? saved === 'dark' : true;
   });
 
-  const [modeTab, setModeTab] = useState<'video' | 'image'>('video');
+  const [modeTab, setModeTab] = useState<'video' | 'image' | 'line'>('video');
   const [loadedMedia, setLoadedMedia] = useState<LoadedMedia | null>(null);
   const [customAudioFile, setCustomAudioFile] = useState<File | null>(null);
   const [config, setConfig] = useState<StickerEditConfig>(DEFAULT_EDIT_CONFIG);
@@ -489,6 +490,43 @@ export function App() {
     }
   };
 
+  const handleLineGeneratedSingle = (sticker: GeneratedSticker) => {
+    setErrorMsg(null);
+    setShareNotice(null);
+    bot.clearSendNotice();
+    resultAudioRef.current?.pause();
+    setResultMuted(true);
+    setGenerated((prev) => {
+      if (prev && !packStickers.some((s) => s.id === prev.id)) {
+        revokeStickerUrls(prev);
+      }
+      return sticker;
+    });
+  };
+
+  const handleLineExportPackBatch = async (
+    stickers: GeneratedSticker[],
+    meta: { title: string; author: string },
+  ) => {
+    const nextMeta = {
+      title: meta.title.slice(0, 64) || 'Paket Stiker LINE',
+      author: meta.author.slice(0, 64) || 'StikerWA',
+    };
+    setPackMeta(nextMeta);
+    setPackStickers(stickers);
+    setPackError(null);
+    setIsExportingPack(true);
+    try {
+      const { blob, filename } = await buildWastickersArchive(stickers, nextMeta);
+      triggerDownload(blob, filename);
+    } catch (err) {
+      setPackError(err instanceof Error ? err.message : 'Gagal ekspor paket .wastickers.');
+      throw err;
+    } finally {
+      setIsExportingPack(false);
+    }
+  };
+
   const hasAudioInResult = Boolean(
     generated && (generated.audioPreviewUrl || (generated.kind === 'video' && generated.audioBlob)),
   );
@@ -559,8 +597,9 @@ export function App() {
             Buat Stiker Suara WhatsApp
           </h1>
           <p className="mt-1.5 text-sm text-[var(--text-secondary)]">
-            Ubah <strong className="text-[var(--text-primary)]">video</strong> atau{' '}
-            <strong className="text-[var(--text-primary)]">gambar + audio</strong> jadi stiker bersuara untuk WA.
+            Ubah <strong className="text-[var(--text-primary)]">video</strong>,{' '}
+            <strong className="text-[var(--text-primary)]">gambar + audio</strong>, atau{' '}
+            <strong className="text-[var(--text-primary)]">link stiker LINE</strong> untuk WhatsApp.
           </p>
         </div>
 
@@ -591,15 +630,15 @@ export function App() {
           <div className="flex items-center gap-2">
             <div
               role="tablist"
-              aria-label="Pilih tipe media"
-              className="grid flex-1 grid-cols-2 gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-page)] p-1"
+              aria-label="Pilih sumber media stiker"
+              className="grid flex-1 grid-cols-3 gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-page)] p-1"
             >
               <button
                 type="button"
                 role="tab"
                 aria-selected={modeTab === 'video'}
                 onClick={() => setModeTab('video')}
-                className={`min-h-[44px] rounded-md text-sm font-semibold transition-colors ${
+                className={`min-h-[44px] rounded-md text-xs font-semibold transition-colors sm:text-sm ${
                   modeTab === 'video'
                     ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -612,13 +651,29 @@ export function App() {
                 role="tab"
                 aria-selected={modeTab === 'image'}
                 onClick={() => setModeTab('image')}
-                className={`min-h-[44px] rounded-md text-sm font-semibold transition-colors ${
+                className={`min-h-[44px] rounded-md text-xs font-semibold transition-colors sm:text-sm ${
                   modeTab === 'image'
                     ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 Gambar
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={modeTab === 'line'}
+                onClick={() => {
+                  setErrorMsg(null);
+                  setModeTab('line');
+                }}
+                className={`min-h-[44px] rounded-md text-xs font-semibold transition-colors sm:text-sm ${
+                  modeTab === 'line'
+                    ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                Link LINE
               </button>
             </div>
 
@@ -648,134 +703,145 @@ export function App() {
             </button>
           </div>
 
-          {/* File Selector Box */}
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setIsDragging(true);
-            }}
-            onDragLeave={() => setIsDragging(false)}
-            onDrop={handleDrop}
-            className={`mt-4 rounded-lg border p-3.5 transition-colors ${
-              isDragging
-                ? 'border-[#2563eb] bg-[#2563eb]/10'
-                : loadedMedia
-                  ? 'border-[#2563eb] bg-[var(--bg-page)]'
-                  : 'border-[var(--border-hairline)] bg-[var(--bg-page)]'
-            }`}
-          >
-            <label
-              htmlFor="media-upload"
-              className="flex min-h-[44px] items-center gap-3 text-left"
-            >
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]">
-                {modeTab === 'video' ? (
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <rect x="3" y="6" width="13" height="12" rx="2" stroke="currentColor" strokeWidth="1.8" />
-                    <path d="M16 10L21 7V17L16 14V10Z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
-                  </svg>
-                ) : (
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <rect x="3" y="4" width="18" height="16" rx="2" stroke="currentColor" strokeWidth="1.8" />
-                    <circle cx="8.5" cy="9.5" r="1.5" fill="currentColor" />
-                    <path d="M21 16L16 11L5 20" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
-                  </svg>
-                )}
-              </div>
-
-              <div className="min-w-0 flex-1">
-                {loadedMedia ? (
-                  <>
-                    <p className="truncate text-sm font-bold">
-                      {loadedMedia.name}{' '}
-                      <span className="font-mono-num font-normal text-[var(--text-secondary)]">
-                        ({formatBytes(loadedMedia.file.size)})
-                      </span>
-                    </p>
-                    <p className="text-xs text-[var(--text-secondary)]">
-                      {loadedMedia.kind === 'video'
-                        ? 'MP4/MOV/WEBM • ketuk untuk ganti video'
-                        : 'JPG/PNG/WebP • ketuk untuk ganti gambar'}
-                    </p>
-                  </>
-                ) : (
-                  <>
-                    <p className="text-sm font-semibold">
-                      {modeTab === 'video' ? 'Pilih video MP4 / MOV / WEBM' : 'Pilih gambar JPG / PNG / WebP'}
-                    </p>
-                    <p className="text-xs text-[var(--text-secondary)]">
-                      Tarik file ke sini atau ketuk untuk memilih (maks. 20 MB)
-                    </p>
-                  </>
-                )}
-              </div>
-            </label>
-
-            {modeTab === 'image' && (
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2.5">
-                <label
-                  htmlFor="custom-audio-upload"
-                  className="inline-flex min-h-[44px] items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs font-semibold hover:bg-[var(--bg-subtle)]"
-                >
-                  {customAudioFile ? `Audio: ${customAudioFile.name}` : '+ Tambah Audio (MP3/WAV/OGG)'}
-                </label>
-                {customAudioFile && (
-                  <button
-                    type="button"
-                    onClick={() => setCustomAudioFile(null)}
-                    className="min-h-[44px] px-2 text-xs font-semibold text-red-500 hover:underline"
-                  >
-                    Hapus Audio
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {!loadedMedia && (
-            <div className="mt-2 text-right">
-              <button
-                type="button"
-                onClick={handleLoadSample}
-                className="min-h-[44px] px-1 text-xs font-semibold text-[var(--text-secondary)] underline-offset-4 hover:text-[var(--text-primary)] hover:underline"
+          {modeTab === 'line' ? (
+            <LineStickerPanel
+              botUrl={bot.botUrl}
+              onGeneratedSingle={handleLineGeneratedSingle}
+              onExportPackBatch={handleLineExportPackBatch}
+              onError={setErrorMsg}
+            />
+          ) : (
+            <>
+              {/* File Selector Box */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={handleDrop}
+                className={`mt-4 rounded-lg border p-3.5 transition-colors ${
+                  isDragging
+                    ? 'border-[#2563eb] bg-[#2563eb]/10'
+                    : loadedMedia
+                      ? 'border-[#2563eb] bg-[var(--bg-page)]'
+                      : 'border-[var(--border-hairline)] bg-[var(--bg-page)]'
+                }`}
               >
-                Coba pakai {modeTab === 'video' ? 'video contoh' : 'gambar contoh'}
-              </button>
-            </div>
-          )}
-
-          {/* Primary Generate Button */}
-          <div className="mt-4">
-            {isGenerating ? (
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={() => abortControllerRef.current?.abort()}
-                  className="min-h-[48px] w-full rounded-lg border border-red-400 text-sm font-bold text-red-500 hover:bg-red-500/10"
+                <label
+                  htmlFor="media-upload"
+                  className="flex min-h-[44px] items-center gap-3 text-left"
                 >
-                  Batal ({progress?.message || 'Memproses...'})
-                </button>
-                {progress && (
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-                    <div
-                      className="h-full bg-[#2563eb] transition-all"
-                      style={{
-                        width: `${Math.round((progress.current / Math.max(1, progress.total)) * 100)}%`,
-                      }}
-                    />
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]">
+                    {modeTab === 'video' ? (
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <rect x="3" y="6" width="13" height="12" rx="2" stroke="currentColor" strokeWidth="1.8" />
+                        <path d="M16 10L21 7V17L16 14V10Z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
+                      </svg>
+                    ) : (
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <rect x="3" y="4" width="18" height="16" rx="2" stroke="currentColor" strokeWidth="1.8" />
+                        <circle cx="8.5" cy="9.5" r="1.5" fill="currentColor" />
+                        <path d="M21 16L16 11L5 20" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
+                      </svg>
+                    )}
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    {loadedMedia ? (
+                      <>
+                        <p className="truncate text-sm font-bold">
+                          {loadedMedia.name}{' '}
+                          <span className="font-mono-num font-normal text-[var(--text-secondary)]">
+                            ({formatBytes(loadedMedia.file.size)})
+                          </span>
+                        </p>
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          {loadedMedia.kind === 'video'
+                            ? 'MP4/MOV/WEBM • ketuk untuk ganti video'
+                            : 'JPG/PNG/WebP • ketuk untuk ganti gambar'}
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-sm font-semibold">
+                          {modeTab === 'video' ? 'Pilih video MP4 / MOV / WEBM' : 'Pilih gambar JPG / PNG / WebP'}
+                        </p>
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          Tarik file ke sini atau ketuk untuk memilih (maks. 20 MB)
+                        </p>
+                      </>
+                    )}
+                  </div>
+                </label>
+
+                {modeTab === 'image' && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2.5">
+                    <label
+                      htmlFor="custom-audio-upload"
+                      className="inline-flex min-h-[44px] items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs font-semibold hover:bg-[var(--bg-subtle)]"
+                    >
+                      {customAudioFile ? `Audio: ${customAudioFile.name}` : '+ Tambah Audio (MP3/WAV/OGG)'}
+                    </label>
+                    {customAudioFile && (
+                      <button
+                        type="button"
+                        onClick={() => setCustomAudioFile(null)}
+                        className="min-h-[44px] px-2 text-xs font-semibold text-red-500 hover:underline"
+                      >
+                        Hapus Audio
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
-            ) : (
-              <button
-                type="button"
-                onClick={handleGenerate}
-                className="min-h-[48px] w-full rounded-lg bg-[#2563eb] px-5 text-sm font-bold text-white transition-colors hover:bg-[#1d4ed8]"
-              >
-                Generate Stiker
-              </button>
-            )}
-          </div>
+
+              {!loadedMedia && (
+                <div className="mt-2 text-right">
+                  <button
+                    type="button"
+                    onClick={handleLoadSample}
+                    className="min-h-[44px] px-1 text-xs font-semibold text-[var(--text-secondary)] underline-offset-4 hover:text-[var(--text-primary)] hover:underline"
+                  >
+                    Coba pakai {modeTab === 'video' ? 'video contoh' : 'gambar contoh'}
+                  </button>
+                </div>
+              )}
+
+              {/* Primary Generate Button */}
+              <div className="mt-4">
+                {isGenerating ? (
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => abortControllerRef.current?.abort()}
+                      className="min-h-[48px] w-full rounded-lg border border-red-400 text-sm font-bold text-red-500 hover:bg-red-500/10"
+                    >
+                      Batal ({progress?.message || 'Memproses...'})
+                    </button>
+                    {progress && (
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                        <div
+                          className="h-full bg-[#2563eb] transition-all"
+                          style={{
+                            width: `${Math.round((progress.current / Math.max(1, progress.total)) * 100)}%`,
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleGenerate}
+                    className="min-h-[48px] w-full rounded-lg bg-[#2563eb] px-5 text-sm font-bold text-white transition-colors hover:bg-[#1d4ed8]"
+                  >
+                    Generate Stiker
+                  </button>
+                )}
+              </div>
+            </>
+          )}
 
           {errorMsg && (
             <p role="alert" className="mt-3 text-center text-xs font-medium text-red-500">
@@ -797,10 +863,10 @@ export function App() {
               <div className="mt-4 flex flex-col items-center">
                 <div
                   className={`relative h-[200px] w-[200px] overflow-hidden rounded-xl ${
-                    generated.kind === 'image' ? 'sticker-checkerboard' : 'bg-transparent'
+                    generated.fileExtension === 'webp' ? 'bg-[var(--bg-page)]' : 'bg-transparent'
                   }`}
                 >
-                  {generated.kind === 'video' ? (
+                  {generated.fileExtension !== 'webp' ? (
                     <video
                       ref={resultVideoRef}
                       src={generated.previewUrl}
@@ -827,8 +893,10 @@ export function App() {
                     <audio
                       ref={resultAudioRef}
                       src={generated.audioPreviewUrl}
-                      loop={generated.kind === 'video'}
-                      onEnded={generated.kind === 'image' ? () => setResultMuted(true) : undefined}
+                      loop={generated.fileExtension !== 'webp'}
+                      onEnded={
+                        generated.fileExtension === 'webp' ? () => setResultMuted(true) : undefined
+                      }
                       className="sr-only"
                     />
                   )}
@@ -962,7 +1030,7 @@ export function App() {
         open={settingsOpen}
         initialSection={settingsSection}
         hasMedia={Boolean(loadedMedia)}
-        mediaKind={loadedMedia?.kind ?? modeTab}
+        mediaKind={loadedMedia?.kind ?? (modeTab === 'line' ? 'image' : modeTab)}
         videoDuration={loadedMedia?.durationSec ?? 4}
         config={config}
         customAudioName={customAudioFile?.name ?? null}

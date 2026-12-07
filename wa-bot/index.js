@@ -1013,21 +1013,24 @@ app.post('/api/send-sticker', async (req, res) => {
       });
     }
 
-    // Path 2: Photo WebP (with optional custom WAV audio -> Sound Sticker)
+    // Path 2: Static or Animated WebP (with optional custom/LINE WAV audio -> Sound Sticker)
     let webpBuffer = await attachStickerExif(decodeBase64Payload(stickerBase64));
+    const webpInfo = await getAnimatedWebpInfo(webpBuffer);
     let audioResult = null;
-    let isAnimated = false;
+    let isAnimated = webpInfo.isAnimated;
 
     if (audioBase64 && typeof audioBase64 === 'string' && ffmpegAvailable) {
       const wavBuffer = decodeBase64Payload(audioBase64);
-      audioResult = await extractOpusAudio(wavBuffer, 'wav', 30, 0, 1);
-      if (audioResult) {
-        webpBuffer = await wrapStaticWebpAsAnimated(webpBuffer, audioResult.durationSec + 0.25);
-        isAnimated = true;
+      if (webpInfo.isAnimated && webpInfo.durationSec > 0) {
+        const safeAudioLimit = Math.max(0.4, webpInfo.durationSec - 0.05);
+        audioResult = await extractOpusAudio(wavBuffer, 'wav', safeAudioLimit, 0, 1);
+      } else {
+        audioResult = await extractOpusAudio(wavBuffer, 'wav', 30, 0, 1);
+        if (audioResult) {
+          webpBuffer = await wrapStaticWebpAsAnimated(webpBuffer, audioResult.durationSec + 0.25);
+          isAnimated = true;
+        }
       }
-    } else {
-      const info = await getAnimatedWebpInfo(webpBuffer);
-      isAnimated = info.isAnimated;
     }
 
     const { audioSent } = await sendSoundSticker(target, webpBuffer, isAnimated, audioResult);
@@ -1050,6 +1053,42 @@ app.post('/api/send-sticker', async (req, res) => {
       success: false,
       error: err.message || 'Gagal mengirim stiker ke WhatsApp.',
     });
+  }
+});
+
+const LINE_PRODUCT_REGEX =
+  /(?:store\.line\.me\/stickershop\/(?:product|showcase\/top|author)|line\.me\/S\/sticker|stickershop\.line-scdn\.net\/stickershop\/v1\/product)\/(\d{3,12})/i;
+
+app.get('/api/line-resolve', async (req, res) => {
+  const rawUrl = typeof req.query?.url === 'string' ? req.query.url.trim() : '';
+  if (!rawUrl) {
+    return res.status(400).json({ error: 'Parameter url wajib diisi.' });
+  }
+  const direct = rawUrl.match(LINE_PRODUCT_REGEX);
+  if (direct) {
+    return res.json({ productId: direct[1] });
+  }
+  try {
+    const parsed = new URL(rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`);
+    if (!/(?:^|\.)line\.me$|^(?:www\.)?lin\.ee$/i.test(parsed.hostname)) {
+      return res.status(400).json({ error: 'Hanya mendukung link resmi LINE.' });
+    }
+    const resp = await fetch(parsed.toString(), {
+      redirect: 'follow',
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; StikerWA/1.0)' },
+    });
+    const finalMatch = resp.url.match(LINE_PRODUCT_REGEX);
+    if (finalMatch) {
+      return res.json({ productId: finalMatch[1] });
+    }
+    const html = await resp.text();
+    const htmlMatch = html.match(/stickershop\/(?:product|v1\/product)\/(\d{3,12})/i);
+    if (htmlMatch) {
+      return res.json({ productId: htmlMatch[1] });
+    }
+    return res.status(404).json({ error: 'ID paket stiker LINE tidak ditemukan.' });
+  } catch (err) {
+    return res.status(502).json({ error: err?.message || 'Gagal membaca tautan LINE.' });
   }
 });
 
