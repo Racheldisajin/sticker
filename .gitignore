@@ -6,4 +6,5 @@ dist
 *.local
 wa-bot/node_modules
 wa-bot/auth_info
+wa-bot/zapo_session
 auth_info

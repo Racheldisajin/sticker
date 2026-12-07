@@ -1,21 +1,19 @@
 const { execFile } = require('node:child_process');
-const fs = require('node:fs/promises');
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
-const { Boom } = require('@hapi/boom');
-const {
-  default: makeWASocket,
-  DisconnectReason,
-  fetchLatestBaileysVersion,
-  useMultiFileAuthState,
-} = require('@whiskeysockets/baileys');
 const cors = require('cors');
 const express = require('express');
+const webpmux = require('node-webpmux');
 const pino = require('pino');
 const QRCode = require('qrcode');
+const { createStore, fetchLatestWaWebVersion, WaClient } = require('zapo-js');
+const { createSqliteStore } = require('@zapo-js/store-sqlite');
 
 const execFileAsync = promisify(execFile);
+const webp = webpmux.default || webpmux;
 
 let ffmpegPath = 'ffmpeg';
 try {
@@ -26,38 +24,21 @@ try {
 
 const PORT = Number(process.env.PORT || 3001);
 const BOT_API_TOKEN = (process.env.BOT_API_TOKEN || '').trim();
-const AUTH_DIR = path.join(__dirname, 'auth_info');
+const SESSION_DIR = path.join(__dirname, 'zapo_session');
+const DB_PATH = path.join(SESSION_DIR, 'zapo.sqlite');
+const MIME_AUDIO_STIKER = 'audio/ogg; codecs=opus';
+const MAX_ANIMATED_WEBP_BYTES = Math.floor(500 * 1024 * 0.92); // ~460 KB safe target
 
-let sock = null;
+let client = null;
 let connectionStatus = 'connecting';
 let currentQrDataUrl = null;
 let connectedUser = null;
 let ffmpegAvailable = false;
+let cachedWaVersion = null;
 
-// Store recently sent/received messages so Baileys can fulfill Signal retry receipts
-// (fixes "Waiting for this message. This may take a while." on linked devices / self-chat).
-const messageStore = new Map();
-function rememberMessage(msg) {
-  const id = msg?.key?.id;
-  if (!id || !msg?.message) return;
-  messageStore.set(id, msg.message);
-  if (messageStore.size > 500) {
-    const oldestKey = messageStore.keys().next().value;
-    if (oldestKey) messageStore.delete(oldestKey);
-  }
+function tmpFile(ext) {
+  return path.join(os.tmpdir(), `stikerwa-${Date.now()}-${Math.random().toString(16).slice(2)}.${ext}`);
 }
-
-function createMemoryCacheStore() {
-  const store = new Map();
-  return {
-    get: (key) => store.get(key),
-    set: (key, value) => store.set(key, value),
-    del: (key) => store.delete(key),
-    flushAll: () => store.clear(),
-  };
-}
-
-const msgRetryCounterCache = createMemoryCacheStore();
 
 async function detectFfmpeg() {
   try {
@@ -65,34 +46,6 @@ async function detectFfmpeg() {
     ffmpegAvailable = true;
   } catch {
     ffmpegAvailable = false;
-  }
-}
-
-async function convertWavToOggOpus(wavBuffer) {
-  const tmpId = `stikerwa-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  const inPath = path.join(os.tmpdir(), `${tmpId}.wav`);
-  const outPath = path.join(os.tmpdir(), `${tmpId}.ogg`);
-
-  await fs.writeFile(inPath, wavBuffer);
-  try {
-    await execFileAsync(ffmpegPath, [
-      '-y',
-      '-i',
-      inPath,
-      '-c:a',
-      'libopus',
-      '-b:a',
-      '32k',
-      '-ac',
-      '1',
-      '-ar',
-      '24000',
-      outPath,
-    ]);
-    return await fs.readFile(outPath);
-  } finally {
-    await fs.rm(inPath, { force: true }).catch(() => {});
-    await fs.rm(outPath, { force: true }).catch(() => {});
   }
 }
 
@@ -111,92 +64,359 @@ function normalizePhoneToJid(rawInput, selfUserId) {
     const baseDigits = selfUserId.split(':')[0].split('@')[0];
     return `${baseDigits}@s.whatsapp.net`;
   }
-  if (input.includes('@s.whatsapp.net') || input.includes('@g.us')) {
+  if (input.includes('@s.whatsapp.net') || input.includes('@g.us') || input.includes('@lid')) {
     return input;
   }
   const digits = normalizeDigits(input);
   return digits ? `${digits}@s.whatsapp.net` : null;
 }
 
+function fieldMedia(up, mimetype) {
+  return {
+    url: up.url,
+    directPath: up.directPath,
+    mediaKey: up.mediaKey,
+    fileSha256: up.fileSha256,
+    fileEncSha256: up.fileEncSha256,
+    fileLength: up.fileLength,
+    mediaKeyTimestamp: up.mediaKeyTimestamp,
+    mimetype,
+  };
+}
+
+async function getAnimatedWebpDuration(webpBuffer) {
+  try {
+    const img = new webp.Image();
+    await img.load(webpBuffer);
+    const frames = img.frames || [];
+    const totalMs = frames.reduce((acc, f) => acc + (f.delay || 0), 0);
+    return {
+      isAnimated: Boolean(img.hasAnim || frames.length > 1),
+      durationSec: totalMs > 0 ? totalMs / 1000 : 0,
+    };
+  } catch {
+    return { isAnimated: false, durationSec: 0 };
+  }
+}
+
+/**
+ * Wraps a static WebP photo into a 2-frame animated WebP lasting `seconds`
+ * so WhatsApp Sound Sticker treats it as an animated sound sticker (Resbot GAMBAR_ANIMASI).
+ */
+async function wrapStaticWebpAsAnimated(webpBuffer, seconds) {
+  const frame = await webp.Image.generateFrame({
+    buffer: webpBuffer,
+    delay: Math.max(250, Math.round((Math.max(1, seconds) * 1000) / 2)),
+  });
+  return await webp.Image.save(null, {
+    width: 512,
+    height: 512,
+    frames: [frame, { ...frame }],
+    loops: 0,
+    bgColor: [0, 0, 0, 0],
+  });
+}
+
+/**
+ * Extracts audio from MP4/WebM/WAV into OGG/Opus mono 48kHz with asetpts=N/SR/TB
+ * (fixes negative PTS on AAC tracks that prevent WhatsApp from playing Sound Stickers).
+ */
+async function extractOpusAudio(inputBuffer, inputExt, maxSeconds = 30) {
+  const inPath = tmpFile(inputExt);
+  const outPath = tmpFile('ogg');
+  await fsp.writeFile(inPath, inputBuffer);
+
+  try {
+    await execFileAsync(ffmpegPath, [
+      '-y',
+      '-i',
+      inPath,
+      '-vn',
+      '-af',
+      'asetpts=N/SR/TB',
+      '-c:a',
+      'libopus',
+      '-ac',
+      '1',
+      '-ar',
+      '48000',
+      '-b:a',
+      '64k',
+      '-t',
+      String(maxSeconds),
+      '-f',
+      'ogg',
+      outPath,
+    ]);
+
+    if (!fs.existsSync(outPath)) return null;
+    const oggBuffer = await fsp.readFile(outPath);
+    if (!oggBuffer.length) return null;
+
+    // Estimate duration via ffprobe/ffmpeg stderr or fallback to maxSeconds
+    let durationSec = maxSeconds;
+    try {
+      await execFileAsync(ffmpegPath, ['-i', outPath]);
+    } catch (probeErr) {
+      const stderr = String(probeErr?.stderr || '');
+      const match = stderr.match(/Duration:\s*(\d+):(\d+):([\d.]+)/);
+      if (match) {
+        durationSec = Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+      }
+    }
+
+    return {
+      oggBuffer,
+      durationSec,
+      seconds: Math.max(1, Math.round(durationSec)),
+    };
+  } catch (err) {
+    const msg = String(err?.stderr || err?.message || err);
+    if (/does not contain any stream|matches no streams|no audio/i.test(msg)) {
+      return null;
+    }
+    throw err;
+  } finally {
+    await fsp.rm(inPath, { force: true }).catch(() => {});
+    await fsp.rm(outPath, { force: true }).catch(() => {});
+  }
+}
+
+/**
+ * Encodes an input video (MP4/WebM) into a 512x512 animated WebP sticker <= 460 KB
+ * using Resbot's progressive fps/quality/duration ladder.
+ */
+async function encodeVideoToAnimatedWebp(inputBuffer, inputExt, requestedSeconds = 10) {
+  const inPath = tmpFile(inputExt);
+  await fsp.writeFile(inPath, inputBuffer);
+
+  const presets = [
+    { fps: 15, q: 50, dur: requestedSeconds },
+    { fps: 15, q: 35, dur: requestedSeconds },
+    { fps: 12, q: 35, dur: requestedSeconds },
+    { fps: 12, q: 20, dur: requestedSeconds },
+    { fps: 10, q: 20, dur: requestedSeconds },
+    { fps: 10, q: 10, dur: requestedSeconds },
+    { fps: 10, q: 10, dur: Math.min(requestedSeconds, 6) },
+    { fps: 10, q: 10, dur: Math.min(requestedSeconds, 4) },
+    { fps: 10, q: 8, dur: Math.min(requestedSeconds, 3) },
+  ];
+
+  try {
+    let smallest = null;
+    for (const p of presets) {
+      const outPath = tmpFile('webp');
+      try {
+        await execFileAsync(ffmpegPath, [
+          '-y',
+          '-i',
+          inPath,
+          '-vcodec',
+          'libwebp',
+          '-vf',
+          `crop='min(iw,ih)':'min(iw,ih)',scale=512:512,fps=${p.fps},format=yuva420p`,
+          '-lossless',
+          '0',
+          '-q:v',
+          String(p.q),
+          '-compression_level',
+          '6',
+          '-loop',
+          '0',
+          '-t',
+          String(Math.max(1, p.dur)),
+          '-an',
+          '-vsync',
+          '0',
+          outPath,
+        ]);
+
+        const buf = await fsp.readFile(outPath);
+        if (!smallest || buf.length < smallest.length) smallest = buf;
+        if (buf.length > 0 && buf.length <= MAX_ANIMATED_WEBP_BYTES) {
+          const info = await getAnimatedWebpDuration(buf);
+          return {
+            webpBuffer: buf,
+            durationSec: info.durationSec > 0 ? info.durationSec : p.dur,
+          };
+        }
+      } finally {
+        await fsp.rm(outPath, { force: true }).catch(() => {});
+      }
+    }
+
+    if (smallest && smallest.length <= 500 * 1024) {
+      const info = await getAnimatedWebpDuration(smallest);
+      return {
+        webpBuffer: smallest,
+        durationSec: info.durationSec > 0 ? info.durationSec : 3,
+      };
+    }
+
+    throw new Error(
+      `Video terlalu berat (${Math.round((smallest?.length || 0) / 1024)} KB, batas WA 500 KB). Potong durasi video lebih pendek.`,
+    );
+  } finally {
+    await fsp.rm(inPath, { force: true }).catch(() => {});
+  }
+}
+
+async function resolveWaVersion() {
+  if (cachedWaVersion) return cachedWaVersion;
+  try {
+    const latest = await fetchLatestWaWebVersion({ timeoutMs: 10000 });
+    cachedWaVersion = latest.version;
+  } catch {
+    // Use zapo-js bundled version
+  }
+  return cachedWaVersion || undefined;
+}
+
 async function startWhatsApp() {
   connectionStatus = 'connecting';
   currentQrDataUrl = null;
+  connectedUser = null;
 
-  const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
+  await fsp.mkdir(SESSION_DIR, { recursive: true });
+  const version = await resolveWaVersion();
 
-  sock = makeWASocket({
-    version,
-    auth: state,
-    logger: pino({ level: 'silent' }),
-    printQRInTerminal: true,
-    browser: ['StikerWA Studio', 'Chrome', '1.0.0'],
-    syncFullHistory: false,
-    markOnlineOnConnect: false,
-    msgRetryCounterCache,
-    getMessage: async (key) => {
-      if (!key?.id) return undefined;
-      return messageStore.get(key.id);
+  const store = createStore({
+    backends: {
+      sqlite: createSqliteStore({ path: DB_PATH, driver: 'auto' }),
+    },
+    providers: {
+      auth: 'sqlite',
+      signal: 'sqlite',
+      preKey: 'sqlite',
+      session: 'sqlite',
+      identity: 'sqlite',
+      senderKey: 'sqlite',
+      appState: 'sqlite',
+      privacyToken: 'sqlite',
+      messages: 'none',
+      threads: 'sqlite',
+      contacts: 'none',
     },
   });
 
-  sock.ev.on('creds.update', saveCreds);
-  sock.ev.on('messages.upsert', ({ messages }) => {
-    for (const m of messages || []) {
-      rememberMessage(m);
+  client = new WaClient(
+    {
+      store,
+      sessionId: 'default',
+      ...(version ? { version } : {}),
+      auth: {
+        deviceBrowser: 'chrome',
+        deviceOsDisplayName: 'Ubuntu',
+      },
+      connectTimeoutMs: 30000,
+      iqTimeoutMs: 30000,
+      nodeQueryTimeoutMs: 30000,
+      signalFetchKeyBundlesTimeoutMs: 30000,
+      history: { enabled: false },
+      keepAliveIntervalMs: 20000,
+      markOnlineOnConnect: false,
+    },
+    pino({ level: 'silent' }),
+  );
+
+  client.on('auth_qr', async ({ qr }) => {
+    connectionStatus = 'qr';
+    connectedUser = null;
+    try {
+      currentQrDataUrl = await QRCode.toDataURL(qr, { margin: 2, width: 280 });
+    } catch {
+      currentQrDataUrl = null;
+    }
+    console.log('QR code siap. Scan lewat WhatsApp HP atau melalui web StikerWA.');
+  });
+
+  client.on('auth_paired', ({ credentials }) => {
+    if (credentials?.meJid) {
+      connectedUser = {
+        id: credentials.meJid,
+        name: credentials.pushName || 'Akun WhatsApp',
+      };
     }
   });
 
-  sock.ev.on('connection.update', async (update) => {
-    const { connection, lastDisconnect, qr } = update;
-
-    if (qr) {
-      connectionStatus = 'qr';
-      connectedUser = null;
-      try {
-        currentQrDataUrl = await QRCode.toDataURL(qr, { margin: 2, width: 280 });
-      } catch {
-        currentQrDataUrl = null;
-      }
-      console.log('QR code siap. Scan lewat WhatsApp HP atau melalui web StikerWA.');
-    }
-
-    if (connection === 'open') {
+  client.on('connection', async (event) => {
+    if (event.status === 'open') {
       connectionStatus = 'connected';
       currentQrDataUrl = null;
-      connectedUser = sock.user
-        ? { id: sock.user.id, name: sock.user.name || 'Akun WhatsApp' }
-        : { id: '', name: 'Akun WhatsApp' };
+      const creds = client.getCredentials?.() ?? client.auth?.getCurrentCredentials?.() ?? null;
+      connectedUser = {
+        id: creds?.meJid || connectedUser?.id || '',
+        name: creds?.pushName || connectedUser?.name || 'Akun WhatsApp',
+      };
       console.log(`Terhubung ke WhatsApp sebagai ${connectedUser.name} (${connectedUser.id})`);
+      return;
     }
 
-    if (connection === 'close') {
-      connectedUser = null;
-      currentQrDataUrl = null;
-      const statusCode =
-        lastDisconnect?.error instanceof Boom
-          ? lastDisconnect.error.output?.statusCode
-          : lastDisconnect?.error?.output?.statusCode;
-      const loggedOut = statusCode === DisconnectReason.loggedOut;
+    connectionStatus = 'disconnected';
+    connectedUser = null;
+    currentQrDataUrl = null;
 
-      connectionStatus = 'disconnected';
-      if (!loggedOut) {
-        console.log('Koneksi terputus sementara, menyambung ulang...');
-        setTimeout(() => void startWhatsApp(), 2000);
-      } else {
-        console.log('Sesi WhatsApp logout. Menghapus auth_info dan menyiapkan QR baru...');
-        await fs.rm(AUTH_DIR, { recursive: true, force: true }).catch(() => {});
-        setTimeout(() => void startWhatsApp(), 1000);
-      }
+    if (event.isLogout) {
+      console.log('Sesi WhatsApp logout. Membersihkan sesi dan menyiapkan QR baru...');
+      await fsp.rm(SESSION_DIR, { recursive: true, force: true }).catch(() => {});
+      setTimeout(() => void startWhatsApp(), 1000);
+    } else {
+      console.log(`Koneksi terputus (${event.reason || 'unknown'}), menyambung ulang...`);
+      setTimeout(() => void startWhatsApp(), 2000);
     }
   });
+
+  client.connect().catch((err) => {
+    console.error('Gagal menyambung WhatsApp:', err?.message || err);
+  });
+}
+
+async function sendSoundSticker(toJid, webpBuffer, isAnimated, audioResult) {
+  const upSticker = await client.message.upload(webpBuffer, {
+    type: 'sticker',
+    mimetype: 'image/webp',
+  });
+
+  if (audioResult?.oggBuffer) {
+    const upAudio = await client.message.upload(audioResult.oggBuffer, {
+      type: 'audio',
+      mimetype: MIME_AUDIO_STIKER,
+    });
+
+    const audioMessage = {
+      ...fieldMedia(upAudio, MIME_AUDIO_STIKER),
+      seconds: audioResult.seconds,
+      ptt: false,
+      ...(upAudio.streamingSidecar ? { streamingSidecar: upAudio.streamingSidecar } : {}),
+    };
+
+    const stickerMessage = {
+      ...fieldMedia(upSticker, 'image/webp'),
+      width: 512,
+      height: 512,
+      isAnimated: true,
+      audioMessage,
+    };
+
+    await client.message.send(toJid, { stickerMessage });
+    return { audioSent: true };
+  }
+
+  await client.message.send(toJid, {
+    type: 'sticker',
+    media: webpBuffer,
+    mimetype: 'image/webp',
+    width: 512,
+    height: 512,
+    isAnimated: Boolean(isAnimated),
+  });
+  return { audioSent: false };
 }
 
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
 
-// Optional bearer/header token protection when deployed online
 app.use((req, res, next) => {
   if (!BOT_API_TOKEN) return next();
   const provided = req.header('x-bot-token') || '';
@@ -217,10 +437,10 @@ app.get('/api/status', (_req, res) => {
 
 app.post('/api/pairing-code', async (req, res) => {
   try {
-    if (!sock) {
+    if (!client) {
       return res.status(400).json({
         success: false,
-        error: 'Socket WhatsApp belum siap. Coba lagi beberapa detik.',
+        error: 'Client WhatsApp belum siap. Coba lagi beberapa detik.',
       });
     }
     if (connectionStatus === 'connected') {
@@ -236,7 +456,7 @@ app.post('/api/pairing-code', async (req, res) => {
         error: 'Masukkan nomor WhatsApp yang valid (misal 081234567890 atau 6281234567890).',
       });
     }
-    const code = await sock.requestPairingCode(digits);
+    const code = await client.auth.requestPairingCode(digits);
     return res.json({ success: true, code });
   } catch (err) {
     return res.status(500).json({
@@ -248,10 +468,12 @@ app.post('/api/pairing-code', async (req, res) => {
 
 app.post('/api/logout', async (_req, res) => {
   try {
-    if (sock && connectionStatus === 'connected') {
-      await sock.logout().catch(() => {});
+    if (client && connectionStatus === 'connected') {
+      await client.logout().catch(() => {});
+    } else if (client) {
+      await client.disconnect().catch(() => {});
     }
-    await fs.rm(AUTH_DIR, { recursive: true, force: true }).catch(() => {});
+    await fsp.rm(SESSION_DIR, { recursive: true, force: true }).catch(() => {});
     connectedUser = null;
     currentQrDataUrl = null;
     connectionStatus = 'connecting';
@@ -264,24 +486,14 @@ app.post('/api/logout', async (_req, res) => {
 
 app.post('/api/send-sticker', async (req, res) => {
   try {
-    if (!sock || connectionStatus !== 'connected') {
+    if (!client || connectionStatus !== 'connected') {
       return res.status(400).json({
         success: false,
-        error: 'Akun WhatsApp belum terhubung. Scan QR terlebih dahulu.',
+        error: 'Akun WhatsApp belum terhubung. Scan QR atau masukkan kode tautan terlebih dahulu.',
       });
     }
 
-    const {
-      to,
-      stickerBase64,
-      videoBase64,
-      videoMime,
-      width,
-      height,
-      seconds,
-      jpegThumbnailBase64,
-      audioBase64,
-    } = req.body || {};
+    const { to, stickerBase64, videoBase64, videoMime, seconds, audioBase64 } = req.body || {};
     if (!stickerBase64 && !videoBase64) {
       return res.status(400).json({
         success: false,
@@ -289,7 +501,8 @@ app.post('/api/send-sticker', async (req, res) => {
       });
     }
 
-    const toJid = normalizePhoneToJid(to, sock.user?.id);
+    const creds = client.getCredentials?.() ?? client.auth?.getCurrentCredentials?.() ?? null;
+    const toJid = normalizePhoneToJid(to, creds?.meJid || connectedUser?.id);
     if (!toJid) {
       return res.status(400).json({
         success: false,
@@ -297,105 +510,61 @@ app.post('/api/send-sticker', async (req, res) => {
       });
     }
 
+    // Path 1: Video -> Animated WebP + OGG/Opus Sound Sticker (Resbot .sa protocol)
     if (videoBase64 && typeof videoBase64 === 'string') {
-      let videoBuffer = Buffer.from(videoBase64, 'base64');
-      let outMime = videoMime || 'video/mp4';
-
-      if (ffmpegAvailable) {
-        const tmpId = `stikerwa-vid-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-        const inExt = outMime.includes('webm') ? 'webm' : 'mp4';
-        const inPath = path.join(os.tmpdir(), `${tmpId}.${inExt}`);
-        const outPath = path.join(os.tmpdir(), `${tmpId}-out.mp4`);
-        await fs.writeFile(inPath, videoBuffer);
-        try {
-          await execFileAsync(ffmpegPath, [
-            '-y',
-            '-i',
-            inPath,
-            '-vf',
-            'scale=512:512',
-            '-c:v',
-            'libx264',
-            '-preset',
-            'veryfast',
-            '-pix_fmt',
-            'yuv420p',
-            '-c:a',
-            'aac',
-            '-b:a',
-            '96k',
-            '-movflags',
-            '+faststart',
-            outPath,
-          ]);
-          videoBuffer = await fs.readFile(outPath);
-          outMime = 'video/mp4';
-        } catch (convErr) {
-          console.warn('Transcode video fallback ke buffer asli:', convErr.message);
-        } finally {
-          await fs.rm(inPath, { force: true }).catch(() => {});
-          await fs.rm(outPath, { force: true }).catch(() => {});
-        }
+      if (!ffmpegAvailable) {
+        return res.status(500).json({
+          success: false,
+          error: 'FFmpeg tidak tersedia di server bot untuk membuat stiker video.',
+        });
       }
+      const videoBuffer = Buffer.from(videoBase64, 'base64');
+      const inExt = (videoMime || '').includes('webm') ? 'webm' : 'mp4';
+      const maxDur = Math.min(30, Math.max(2, Number(seconds) || 10));
 
-      const payload = {
-        video: videoBuffer,
-        mimetype: outMime.split(';')[0],
-        width: Number(width) || 512,
-        height: Number(height) || 512,
-      };
-      if (Number(seconds) > 0) {
-        payload.seconds = Number(seconds);
-      }
-      if (jpegThumbnailBase64 && typeof jpegThumbnailBase64 === 'string') {
-        payload.jpegThumbnail = Buffer.from(jpegThumbnailBase64, 'base64');
-      }
+      const { webpBuffer, durationSec } = await encodeVideoToAnimatedWebp(
+        videoBuffer,
+        inExt,
+        maxDur,
+      );
+      const audioResult = await extractOpusAudio(videoBuffer, inExt, durationSec);
 
-      const sent = await sock.sendMessage(toJid, payload);
-      rememberMessage(sent);
+      const { audioSent } = await sendSoundSticker(toJid, webpBuffer, true, audioResult);
       return res.json({
         success: true,
         toJid,
-        audioSent: true,
-        note: 'Video stiker 1:1 bersuara dikirim ke chat WA Anda.',
+        audioSent,
+        note: audioSent
+          ? 'Sound Sticker (stiker animasi bersuara) dikirim ke chat WA Anda.'
+          : 'Stiker animasi dikirim ke chat WA Anda (video tanpa trek audio).',
       });
     }
 
-    const webpBuffer = Buffer.from(stickerBase64, 'base64');
-    const sentSticker = await sock.sendMessage(toJid, { sticker: webpBuffer });
-    rememberMessage(sentSticker);
+    // Path 2: Photo WebP (with optional custom WAV audio -> Sound Sticker)
+    let webpBuffer = Buffer.from(stickerBase64, 'base64');
+    let audioResult = null;
+    let isAnimated = false;
 
-    let audioSent = false;
-    let note = '';
-
-    if (audioBase64 && typeof audioBase64 === 'string') {
+    if (audioBase64 && typeof audioBase64 === 'string' && ffmpegAvailable) {
       const wavBuffer = Buffer.from(audioBase64, 'base64');
-      if (ffmpegAvailable) {
-        const oggBuffer = await convertWavToOggOpus(wavBuffer);
-        const sentAudio = await sock.sendMessage(toJid, {
-          audio: oggBuffer,
-          mimetype: 'audio/ogg; codecs=opus',
-          ptt: true,
-        });
-        rememberMessage(sentAudio);
-        audioSent = true;
-      } else {
-        const sentAudio = await sock.sendMessage(toJid, {
-          audio: wavBuffer,
-          mimetype: 'audio/wav',
-          ptt: false,
-        });
-        rememberMessage(sentAudio);
-        audioSent = true;
-        note = 'FFmpeg belum terpasang di server bot sehingga audio dikirim sebagai WAV.';
+      audioResult = await extractOpusAudio(wavBuffer, 'wav', 30);
+      if (audioResult) {
+        webpBuffer = await wrapStaticWebpAsAnimated(webpBuffer, audioResult.seconds);
+        isAnimated = true;
       }
+    } else {
+      const info = await getAnimatedWebpDuration(webpBuffer);
+      isAnimated = info.isAnimated;
     }
 
+    const { audioSent } = await sendSoundSticker(toJid, webpBuffer, isAnimated, audioResult);
     return res.json({
       success: true,
       toJid,
       audioSent,
-      note,
+      note: audioSent
+        ? 'Sound Sticker (stiker bersuara) dikirim ke chat WA Anda.'
+        : 'Stiker dikirim ke chat WA Anda.',
     });
   } catch (err) {
     console.error('Gagal mengirim stiker:', err);
@@ -408,7 +577,7 @@ app.post('/api/send-sticker', async (req, res) => {
 
 app.listen(PORT, async () => {
   await detectFfmpeg();
-  console.log(`Server Bot StikerWA berjalan di http://localhost:${PORT}`);
-  console.log(`Status FFmpeg (konversi audio Opus): ${ffmpegAvailable ? 'Tersedia' : 'Tidak terpasang (fallback WAV)'}`);
+  console.log(`Server Bot StikerWA (zapo-js) berjalan di http://localhost:${PORT}`);
+  console.log(`Status FFmpeg: ${ffmpegAvailable ? 'Tersedia (ffmpeg-static)' : 'Tidak ditemukan'}`);
   void startWhatsApp();
 });

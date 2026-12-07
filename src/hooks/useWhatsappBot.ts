@@ -199,9 +199,11 @@ export function useWhatsappBot() {
         }
 
         setSendNotice(
-          `Terkirim ke ${data.toJid || 'akun WA Anda'}${
-            data.audioSent ? ' beserta klip suara' : ''
-          }. Buka chat WA Anda lalu tekan stiker > Tambah ke Favorit.`,
+          data.note
+            ? `${data.note} Buka chat WA Anda lalu ketuk stiker > Tambah ke Favorit.`
+            : `Terkirim ke ${data.toJid || 'akun WA Anda'}${
+                data.audioSent ? ' beserta suara' : ''
+              }. Buka chat WA Anda lalu tekan stiker > Tambah ke Favorit.`,
         );
         return true;
       } catch (err) {
