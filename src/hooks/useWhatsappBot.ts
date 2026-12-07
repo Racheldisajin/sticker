@@ -13,6 +13,7 @@ export interface BotStatusResponse {
 }
 
 const DEFAULT_BOT_URL = 'http://localhost:3001';
+export const DEFAULT_CHANNEL_URL = 'https://whatsapp.com/channel/0029VbEV6PaDJ6H1FkyJs92t';
 
 export function useWhatsappBot() {
   const [botUrl, setBotUrl] = useState<string>(() => {
@@ -22,6 +23,11 @@ export function useWhatsappBot() {
   const [botToken, setBotToken] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
     return window.localStorage.getItem('stikerwa_bot_token') || '';
+  });
+  const [targetRecipient, setTargetRecipient] = useState<string>(() => {
+    if (typeof window === 'undefined') return DEFAULT_CHANNEL_URL;
+    const saved = window.localStorage.getItem('stikerwa_target_recipient');
+    return saved !== null ? saved : DEFAULT_CHANNEL_URL;
   });
 
   const [botState, setBotState] = useState<BotStatusResponse | null>(null);
@@ -41,6 +47,10 @@ export function useWhatsappBot() {
   useEffect(() => {
     window.localStorage.setItem('stikerwa_bot_token', botToken);
   }, [botToken]);
+
+  useEffect(() => {
+    window.localStorage.setItem('stikerwa_target_recipient', targetRecipient);
+  }, [targetRecipient]);
 
   const buildHeaders = useCallback((): Record<string, string> => {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -221,6 +231,8 @@ export function useWhatsappBot() {
     setBotUrl,
     botToken,
     setBotToken,
+    targetRecipient,
+    setTargetRecipient,
     botState,
     isConnected: botState?.status === 'connected',
     isChecking,

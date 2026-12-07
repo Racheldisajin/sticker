@@ -13,6 +13,8 @@ interface AddToWaModalProps {
   onBotUrlChange: (val: string) => void;
   botToken: string;
   onBotTokenChange: (val: string) => void;
+  targetRecipient: string;
+  onTargetRecipientChange: (val: string) => void;
   botState: BotStatusResponse | null;
   isChecking: boolean;
   isSending: boolean;
@@ -41,6 +43,8 @@ export function AddToWaModal({
   onBotUrlChange,
   botToken,
   onBotTokenChange,
+  targetRecipient,
+  onTargetRecipientChange,
   botState,
   isChecking,
   isSending,
@@ -328,13 +332,30 @@ export function AddToWaModal({
                 <p className="text-xs font-semibold text-teal-900 dark:text-teal-200">
                   Akun WA Terhubung: {botState?.user?.name || 'WhatsApp Anda'}
                 </p>
+                <div>
+                  <label htmlFor="modal-target-recipient" className="block text-xs font-semibold">
+                    Tujuan (Link Saluran WA / Nomor WA)
+                  </label>
+                  <input
+                    id="modal-target-recipient"
+                    type="text"
+                    value={targetRecipient}
+                    onChange={(e) => onTargetRecipientChange(e.target.value)}
+                    placeholder="https://whatsapp.com/channel/... atau kosongkan"
+                    className="font-mono-num mt-1 min-h-[44px] w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs"
+                  />
+                </div>
                 <button
                   type="button"
                   disabled={isSending}
                   onClick={onSendNow}
                   className="min-h-[44px] w-full rounded-md bg-[var(--accent-bg)] px-4 text-sm font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
                 >
-                  {isSending ? 'Mengirim ke WA...' : 'Kirim ke Akun WA Saya Sekarang'}
+                  {isSending
+                    ? 'Mengirim ke WA...'
+                    : targetRecipient.includes('whatsapp.com/channel/') || targetRecipient.includes('@newsletter')
+                      ? 'Kirim Stiker ke Saluran WA Sekarang'
+                      : 'Kirim ke Akun WA Saya Sekarang'}
                 </button>
               </div>
             )}

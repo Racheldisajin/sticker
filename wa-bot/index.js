@@ -57,6 +57,10 @@ function normalizeDigits(rawInput) {
   return digits;
 }
 
+const CHANNEL_LINK_REGEX = /(?:https?:\/\/)?(?:www\.)?whatsapp\.com\/channel\/([\w-]+)/i;
+const CHANNEL_JID_REGEX = /(\d+@newsletter)/i;
+const ALLOWED_CHANNEL_ROLES = new Set(['ADMIN', 'OWNER']);
+
 function normalizePhoneToJid(rawInput, selfUserId) {
   const input = (rawInput || '').trim();
   if (!input || input === 'self') {
@@ -69,6 +73,42 @@ function normalizePhoneToJid(rawInput, selfUserId) {
   }
   const digits = normalizeDigits(input);
   return digits ? `${digits}@s.whatsapp.net` : null;
+}
+
+async function resolveTargetRecipient(rawInput, selfUserId) {
+  const input = (rawInput || '').trim();
+  const linkMatch = input.match(CHANNEL_LINK_REGEX);
+  const jidMatch = input.match(CHANNEL_JID_REGEX);
+
+  if (linkMatch || jidMatch) {
+    const info = linkMatch
+      ? await client.newsletter.fetchByInvite(linkMatch[1])
+      : await client.newsletter.fetch(jidMatch[1]);
+
+    if (!info?.jid) {
+      throw new Error('Saluran WhatsApp tidak ditemukan. Periksa kembali link atau ID saluran.');
+    }
+    if (info.viewerRole && !ALLOWED_CHANNEL_ROLES.has(info.viewerRole)) {
+      throw new Error(
+        `Akun WA Anda bukan admin/owner di saluran "${info.name || info.jid}" (peran: ${info.viewerRole}).`,
+      );
+    }
+    return {
+      isChannel: true,
+      jid: info.jid,
+      label: info.name || info.jid,
+    };
+  }
+
+  const jid = normalizePhoneToJid(input, selfUserId);
+  if (!jid) {
+    throw new Error('Nomor tujuan atau link saluran WhatsApp tidak valid.');
+  }
+  return {
+    isChannel: false,
+    jid,
+    label: jid,
+  };
 }
 
 function fieldMedia(up, mimetype) {
@@ -371,24 +411,40 @@ async function startWhatsApp() {
   });
 }
 
-async function sendSoundSticker(toJid, webpBuffer, isAnimated, audioResult) {
-  const upSticker = await client.message.upload(webpBuffer, {
-    type: 'sticker',
-    mimetype: 'image/webp',
-  });
-
+async function sendSoundSticker(target, webpBuffer, isAnimated, audioResult) {
+  let audioMessage;
   if (audioResult?.oggBuffer) {
     const upAudio = await client.message.upload(audioResult.oggBuffer, {
       type: 'audio',
       mimetype: MIME_AUDIO_STIKER,
     });
 
-    const audioMessage = {
+    audioMessage = {
       ...fieldMedia(upAudio, MIME_AUDIO_STIKER),
       seconds: audioResult.seconds,
       ptt: false,
       ...(upAudio.streamingSidecar ? { streamingSidecar: upAudio.streamingSidecar } : {}),
     };
+  }
+
+  if (target.isChannel) {
+    await client.newsletter.send(target.jid, {
+      type: 'sticker',
+      media: webpBuffer,
+      mimetype: 'image/webp',
+      width: 512,
+      height: 512,
+      isAnimated: Boolean(isAnimated),
+      ...(audioMessage ? { audioMessage } : {}),
+    });
+    return { audioSent: Boolean(audioMessage) };
+  }
+
+  if (audioMessage) {
+    const upSticker = await client.message.upload(webpBuffer, {
+      type: 'sticker',
+      mimetype: 'image/webp',
+    });
 
     const stickerMessage = {
       ...fieldMedia(upSticker, 'image/webp'),
@@ -398,11 +454,11 @@ async function sendSoundSticker(toJid, webpBuffer, isAnimated, audioResult) {
       audioMessage,
     };
 
-    await client.message.send(toJid, { stickerMessage });
+    await client.message.send(target.jid, { stickerMessage });
     return { audioSent: true };
   }
 
-  await client.message.send(toJid, {
+  await client.message.send(target.jid, {
     type: 'sticker',
     media: webpBuffer,
     mimetype: 'image/webp',
@@ -502,15 +558,9 @@ app.post('/api/send-sticker', async (req, res) => {
     }
 
     const creds = client.getCredentials?.() ?? client.auth?.getCurrentCredentials?.() ?? null;
-    const toJid = normalizePhoneToJid(to, creds?.meJid || connectedUser?.id);
-    if (!toJid) {
-      return res.status(400).json({
-        success: false,
-        error: 'Nomor tujuan WhatsApp tidak valid.',
-      });
-    }
+    const target = await resolveTargetRecipient(to, creds?.meJid || connectedUser?.id);
 
-    // Path 1: Video -> Animated WebP + OGG/Opus Sound Sticker (Resbot .sa protocol)
+    // Path 1: Video -> Animated WebP + OGG/Opus Sound Sticker (Resbot .sa / .upch protocol)
     if (videoBase64 && typeof videoBase64 === 'string') {
       if (!ffmpegAvailable) {
         return res.status(500).json({
@@ -529,14 +579,15 @@ app.post('/api/send-sticker', async (req, res) => {
       );
       const audioResult = await extractOpusAudio(videoBuffer, inExt, durationSec);
 
-      const { audioSent } = await sendSoundSticker(toJid, webpBuffer, true, audioResult);
+      const { audioSent } = await sendSoundSticker(target, webpBuffer, true, audioResult);
+      const destText = target.isChannel ? `saluran "${target.label}"` : 'chat WA Anda';
       return res.json({
         success: true,
-        toJid,
+        toJid: target.jid,
         audioSent,
         note: audioSent
-          ? 'Sound Sticker (stiker animasi bersuara) dikirim ke chat WA Anda.'
-          : 'Stiker animasi dikirim ke chat WA Anda (video tanpa trek audio).',
+          ? `Sound Sticker (stiker animasi bersuara) dikirim ke ${destText}.`
+          : `Stiker animasi dikirim ke ${destText} (video tanpa trek audio).`,
       });
     }
 
@@ -557,14 +608,15 @@ app.post('/api/send-sticker', async (req, res) => {
       isAnimated = info.isAnimated;
     }
 
-    const { audioSent } = await sendSoundSticker(toJid, webpBuffer, isAnimated, audioResult);
+    const { audioSent } = await sendSoundSticker(target, webpBuffer, isAnimated, audioResult);
+    const destText = target.isChannel ? `saluran "${target.label}"` : 'chat WA Anda';
     return res.json({
       success: true,
-      toJid,
+      toJid: target.jid,
       audioSent,
       note: audioSent
-        ? 'Sound Sticker (stiker bersuara) dikirim ke chat WA Anda.'
-        : 'Stiker dikirim ke chat WA Anda.',
+        ? `Sound Sticker (stiker bersuara) dikirim ke ${destText}.`
+        : `Stiker dikirim ke ${destText}.`,
     });
   } catch (err) {
     console.error('Gagal mengirim stiker:', err);

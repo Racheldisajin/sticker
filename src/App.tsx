@@ -494,7 +494,7 @@ export function App() {
 
   const handlePrimaryAddToWa = (sticker: GeneratedSticker) => {
     if (bot.isConnected) {
-      void bot.sendStickerToWa(sticker, 'self', true);
+      void bot.sendStickerToWa(sticker, bot.targetRecipient || 'self', true);
     } else {
       setAddToWaOpen(true);
     }
@@ -846,6 +846,8 @@ export function App() {
           onBotUrlChange={bot.setBotUrl}
           botToken={bot.botToken}
           onBotTokenChange={bot.setBotToken}
+          targetRecipient={bot.targetRecipient}
+          onTargetRecipientChange={bot.setTargetRecipient}
           botState={bot.botState}
           isChecking={bot.isChecking}
           isSending={bot.isSending}
@@ -894,6 +896,8 @@ export function App() {
         onBotUrlChange={bot.setBotUrl}
         botToken={bot.botToken}
         onBotTokenChange={bot.setBotToken}
+        targetRecipient={bot.targetRecipient}
+        onTargetRecipientChange={bot.setTargetRecipient}
         botState={bot.botState}
         isChecking={bot.isChecking}
         isSending={bot.isSending}
@@ -904,7 +908,9 @@ export function App() {
         onCheckStatus={() => void bot.checkStatus(false)}
         onRequestPairingCode={(phone) => void bot.requestPairingCode(phone)}
         onSendNow={() => {
-          if (generated) void bot.sendStickerToWa(generated, 'self', true);
+          if (generated) {
+            void bot.sendStickerToWa(generated, bot.targetRecipient || 'self', true);
+          }
         }}
         onDownloadFile={handleDownloadSticker}
         onShareToWa={handleShareToWa}

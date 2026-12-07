@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BotStatusResponse } from '../hooks/useWhatsappBot';
+import { BotStatusResponse, DEFAULT_CHANNEL_URL } from '../hooks/useWhatsappBot';
 import { GeneratedSticker } from '../types/sticker';
 
 interface WhatsappConnectCardProps {
@@ -8,6 +8,8 @@ interface WhatsappConnectCardProps {
   onBotUrlChange: (val: string) => void;
   botToken: string;
   onBotTokenChange: (val: string) => void;
+  targetRecipient: string;
+  onTargetRecipientChange: (val: string) => void;
   botState: BotStatusResponse | null;
   isChecking: boolean;
   isSending: boolean;
@@ -27,6 +29,8 @@ export function WhatsappConnectCard({
   onBotUrlChange,
   botToken,
   onBotTokenChange,
+  targetRecipient,
+  onTargetRecipientChange,
   botState,
   isChecking,
   isSending,
@@ -39,7 +43,6 @@ export function WhatsappConnectCard({
   onLogout,
   onSendSticker,
 }: WhatsappConnectCardProps) {
-  const [targetPhone, setTargetPhone] = useState('');
   const [pairingPhone, setPairingPhone] = useState('');
   const [sendAudioToo, setSendAudioToo] = useState(true);
 
@@ -224,25 +227,45 @@ export function WhatsappConnectCard({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
             <div>
               <label htmlFor="target-wa-phone" className="block text-xs font-semibold">
-                Nomor WA Tujuan (kosongkan untuk kirim ke chat diri sendiri)
+                Link Saluran WA / Nomor Tujuan (kosongkan untuk chat pribadi)
               </label>
               <input
                 id="target-wa-phone"
                 type="text"
-                value={targetPhone}
-                onChange={(e) => setTargetPhone(e.target.value)}
-                placeholder="Misal: 6281234567890 atau kosongkan"
+                value={targetRecipient}
+                onChange={(e) => onTargetRecipientChange(e.target.value)}
+                placeholder="https://whatsapp.com/channel/... atau 6281234567890"
                 className="font-mono-num mt-1 min-h-[44px] w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-sm"
               />
+              <div className="mt-1.5 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => onTargetRecipientChange(DEFAULT_CHANNEL_URL)}
+                  className="min-h-[44px] rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs font-semibold hover:bg-[var(--bg-page)]"
+                >
+                  Pakai Saluran Saya
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onTargetRecipientChange('')}
+                  className="min-h-[44px] rounded border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs font-semibold hover:bg-[var(--bg-page)]"
+                >
+                  Kirim ke Chat Pribadi
+                </button>
+              </div>
             </div>
 
             <button
               type="button"
               disabled={!sticker || isSending}
-              onClick={() => sticker && onSendSticker(sticker, targetPhone, sendAudioToo)}
+              onClick={() => sticker && onSendSticker(sticker, targetRecipient, sendAudioToo)}
               className="min-h-[44px] rounded-md bg-[var(--accent-bg)] px-5 text-sm font-semibold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
             >
-              {isSending ? 'Mengirim ke WA...' : 'Kirim Stiker ke Akun WA Saya'}
+              {isSending
+                ? 'Mengirim ke WA...'
+                : targetRecipient.includes('whatsapp.com/channel/') || targetRecipient.includes('@newsletter')
+                  ? 'Kirim Stiker ke Saluran WA'
+                  : 'Kirim Stiker ke Akun WA'}
             </button>
           </div>
 
