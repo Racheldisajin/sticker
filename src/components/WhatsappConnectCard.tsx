@@ -47,7 +47,7 @@ export function WhatsappConnectCard({
   onLogout,
   onSendSticker,
 }: WhatsappConnectCardProps) {
-  const [pairingPhone, setPairingPhone] = useState('');
+  const [pairingPhone, setPairingPhone] = useState('085892753621');
   const [sendAudioToo, setSendAudioToo] = useState(true);
 
   const isConnected = botState?.status === 'connected';
@@ -190,13 +190,13 @@ export function WhatsappConnectCard({
                 {isRequestingCode ? 'Meminta Kode...' : 'Minta Kode Tautan'}
               </button>
             </div>
-            {pairingCode && (
+            {(pairingCode || botState?.pairingCode) && (
               <div className="mt-3 rounded-md border border-[var(--accent-bg)] bg-[var(--bg-surface)] p-3 text-center">
                 <p className="text-xs text-[var(--text-secondary)]">
                   Masukkan kode ini di WhatsApp (Perangkat Tertaut &gt; Tautkan dengan nomor telepon):
                 </p>
                 <p className="font-mono-num mt-1 text-2xl font-bold tracking-widest text-[var(--accent-bg)]">
-                  {pairingCode}
+                  {pairingCode || botState?.pairingCode}
                 </p>
               </div>
             )}

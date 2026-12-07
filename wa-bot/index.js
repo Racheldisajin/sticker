@@ -24,15 +24,31 @@ try {
 
 const PORT = Number(process.env.PORT || 3001);
 const BOT_API_TOKEN = (process.env.BOT_API_TOKEN || '').trim();
+const DEFAULT_BOT_PHONE = (process.env.BOT_PHONE || '085892753621').trim();
 const BOT_BUILD = 3;
 const SESSION_DIR = path.join(__dirname, 'zapo_session');
 const DB_PATH = path.join(SESSION_DIR, 'zapo.sqlite');
 const MIME_AUDIO_STIKER = 'audio/ogg; codecs=opus';
 const MAX_ANIMATED_WEBP_BYTES = Math.floor(500 * 1024 * 0.92); // ~460 KB safe target
 
+const cliArgs = process.argv.slice(2);
+const SHOULD_RESET_ON_BOOT = cliArgs.includes('--reset');
+const pairFlagIdx = cliArgs.findIndex((arg) => arg === '--pair' || arg.startsWith('--pair='));
+const AUTO_PAIR_PHONE =
+  pairFlagIdx >= 0
+    ? cliArgs[pairFlagIdx].includes('=')
+      ? cliArgs[pairFlagIdx].split('=')[1]
+      : cliArgs[pairFlagIdx + 1] && !cliArgs[pairFlagIdx + 1].startsWith('--')
+        ? cliArgs[pairFlagIdx + 1]
+        : DEFAULT_BOT_PHONE
+    : '';
+
 let client = null;
 let connectionStatus = 'connecting';
 let currentQrDataUrl = null;
+let currentPairingCode = null;
+let autoPairRequested = false;
+let shouldResetSession = SHOULD_RESET_ON_BOOT;
 let connectedUser = null;
 let ffmpegAvailable = false;
 let cachedWaVersion = null;
@@ -574,7 +590,14 @@ async function resolveWaVersion() {
 async function startWhatsApp() {
   connectionStatus = 'connecting';
   currentQrDataUrl = null;
+  currentPairingCode = null;
   connectedUser = null;
+
+  if (shouldResetSession) {
+    shouldResetSession = false;
+    console.log('Membersihkan sesi WhatsApp lama sebelum menautkan nomor bot baru...');
+    await fsp.rm(SESSION_DIR, { recursive: true, force: true }).catch(() => {});
+  }
 
   await fsp.mkdir(SESSION_DIR, { recursive: true });
   const version = await resolveWaVersion();
@@ -627,6 +650,22 @@ async function startWhatsApp() {
       currentQrDataUrl = null;
     }
     console.log('QR code siap. Scan lewat WhatsApp HP atau melalui web StikerWA.');
+    if (AUTO_PAIR_PHONE && !autoPairRequested) {
+      const digits = normalizeDigits(AUTO_PAIR_PHONE);
+      if (digits.length >= 9) {
+        autoPairRequested = true;
+        try {
+          const code = await client.auth.requestPairingCode(digits);
+          currentPairingCode = code;
+          console.log('====================================================');
+          console.log(`KODE TAUTAN 8 DIGIT UNTUK ${digits}: ${code}`);
+          console.log('Buka WhatsApp di HP > Perangkat Tertaut > Tautkan dengan nomor telepon');
+          console.log('====================================================');
+        } catch (err) {
+          console.error('Gagal meminta kode tautan otomatis:', err?.message || err);
+        }
+      }
+    }
   });
 
   client.on('auth_paired', ({ credentials }) => {
@@ -642,6 +681,8 @@ async function startWhatsApp() {
     if (event.status === 'open') {
       connectionStatus = 'connected';
       currentQrDataUrl = null;
+      currentPairingCode = null;
+      autoPairRequested = false;
       const creds = client.getCredentials?.() ?? client.auth?.getCurrentCredentials?.() ?? null;
       connectedUser = {
         id: creds?.meJid || connectedUser?.id || '',
@@ -746,6 +787,7 @@ app.get('/api/status', (_req, res) => {
   res.json({
     status: connectionStatus,
     qrDataUrl: currentQrDataUrl,
+    pairingCode: currentPairingCode,
     user: connectedUser,
     ffmpegAvailable,
     botBuild: BOT_BUILD,
@@ -766,7 +808,7 @@ app.post('/api/pairing-code', async (req, res) => {
         error: 'Akun WhatsApp sudah terhubung.',
       });
     }
-    const digits = normalizeDigits(req.body?.phone);
+    const digits = normalizeDigits(req.body?.phone || DEFAULT_BOT_PHONE);
     if (!digits || digits.length < 9) {
       return res.status(400).json({
         success: false,
@@ -774,6 +816,7 @@ app.post('/api/pairing-code', async (req, res) => {
       });
     }
     const code = await client.auth.requestPairingCode(digits);
+    currentPairingCode = code;
     return res.json({ success: true, code });
   } catch (err) {
     return res.status(500).json({

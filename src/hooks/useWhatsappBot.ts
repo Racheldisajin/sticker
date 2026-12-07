@@ -5,6 +5,7 @@ import { GeneratedSticker, WaSendMode } from '../types/sticker';
 export interface BotStatusResponse {
   status: 'connecting' | 'qr' | 'connected' | 'disconnected';
   qrDataUrl?: string | null;
+  pairingCode?: string | null;
   user?: {
     id?: string;
     name?: string;

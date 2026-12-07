@@ -5,7 +5,8 @@
   "description": "Server pendamping Baileys untuk menautkan akun WhatsApp dan mengirim stiker dari web StikerWA.",
   "main": "index.js",
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "pair": "node index.js --reset --pair 085892753621"
   },
   "dependencies": {
     "@hapi/boom": "^10.0.1",
