@@ -174,9 +174,7 @@ export function useWhatsappBot() {
         const stickerBase64 = isVideoFile ? null : await blobToBase64(sticker.blob);
         const videoBase64 = isVideoFile ? await blobToBase64(sticker.blob) : null;
         const audioBase64 =
-          !isVideoFile && sendAudioToo && sticker.audioBlob
-            ? await blobToBase64(sticker.audioBlob)
-            : null;
+          sendAudioToo && sticker.audioBlob ? await blobToBase64(sticker.audioBlob) : null;
 
         const res = await fetch(`${normalizedUrl}/api/send-sticker`, {
           method: 'POST',

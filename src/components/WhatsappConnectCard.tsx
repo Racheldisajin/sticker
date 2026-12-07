@@ -110,12 +110,14 @@ export function WhatsappConnectCard({
           className="mt-4 rounded-md border border-red-300 bg-red-50 px-3.5 py-3 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/60 dark:text-red-200"
         >
           <p className="font-semibold">{connectError}</p>
-          <p className="mt-1.5 text-[11px]">
-            Jalankan server pendamping di terminal komputer atau VPS Anda:{' '}
-            <code className="font-mono-num rounded bg-red-100 px-1.5 py-0.5 dark:bg-red-900/60">
-              cd wa-bot; npm start
-            </code>
-          </p>
+          {!isConnected && (
+            <p className="mt-1.5 text-[11px]">
+              Jalankan server pendamping di terminal komputer atau VPS Anda:{' '}
+              <code className="font-mono-num rounded bg-red-100 px-1.5 py-0.5 dark:bg-red-900/60">
+                cd wa-bot; npm start
+              </code>
+            </p>
+          )}
         </div>
       )}
 

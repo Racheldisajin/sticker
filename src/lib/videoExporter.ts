@@ -15,18 +15,18 @@ function pickSupportedVideoMime(withAudio: boolean): { mimeType: string; extensi
   }
   const candidates: { mimeType: string; extension: 'mp4' | 'webm' }[] = withAudio
     ? [
+        { mimeType: 'video/webm;codecs=vp8,opus', extension: 'webm' },
+        { mimeType: 'video/webm;codecs=vp9,opus', extension: 'webm' },
+        { mimeType: 'video/webm', extension: 'webm' },
         { mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', extension: 'mp4' },
         { mimeType: 'video/mp4', extension: 'mp4' },
-        { mimeType: 'video/webm;codecs=vp9,opus', extension: 'webm' },
-        { mimeType: 'video/webm;codecs=vp8,opus', extension: 'webm' },
-        { mimeType: 'video/webm', extension: 'webm' },
       ]
     : [
+        { mimeType: 'video/webm;codecs=vp8', extension: 'webm' },
+        { mimeType: 'video/webm;codecs=vp9', extension: 'webm' },
+        { mimeType: 'video/webm', extension: 'webm' },
         { mimeType: 'video/mp4;codecs=avc1.42E01E', extension: 'mp4' },
         { mimeType: 'video/mp4', extension: 'mp4' },
-        { mimeType: 'video/webm;codecs=vp9', extension: 'webm' },
-        { mimeType: 'video/webm;codecs=vp8', extension: 'webm' },
-        { mimeType: 'video/webm', extension: 'webm' },
       ];
 
   for (const item of candidates) {
@@ -133,7 +133,7 @@ export async function exportStickerVideo(
     const thumbDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.72);
     const thumbnailBase64 = thumbDataUrl.includes(',') ? thumbDataUrl.split(',')[1] : '';
 
-    recorder.start(100);
+    recorder.start();
     audioSource?.start();
     if (media instanceof HTMLVideoElement) {
       await media.play().catch(() => {});

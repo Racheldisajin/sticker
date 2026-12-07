@@ -40,6 +40,16 @@ function tmpFile(ext) {
   return path.join(os.tmpdir(), `stikerwa-${Date.now()}-${Math.random().toString(16).slice(2)}.${ext}`);
 }
 
+function detectVideoExtension(buf, mimeHint = '') {
+  if (buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    return 'webm';
+  }
+  if (buf.length >= 8 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+    return 'mp4';
+  }
+  return String(mimeHint).includes('webm') ? 'webm' : 'mp4';
+}
+
 async function detectFfmpeg() {
   try {
     await execFileAsync(ffmpegPath, ['-version']);
@@ -266,8 +276,8 @@ async function encodeVideoToAnimatedWebp(inputBuffer, inputExt, requestedSeconds
           '-t',
           String(Math.max(1, p.dur)),
           '-an',
-          '-vsync',
-          '0',
+          '-fps_mode',
+          'passthrough',
           outPath,
         ]);
 
@@ -569,7 +579,7 @@ app.post('/api/send-sticker', async (req, res) => {
         });
       }
       const videoBuffer = Buffer.from(videoBase64, 'base64');
-      const inExt = (videoMime || '').includes('webm') ? 'webm' : 'mp4';
+      const inExt = detectVideoExtension(videoBuffer, videoMime);
       const maxDur = Math.min(30, Math.max(2, Number(seconds) || 10));
 
       const { webpBuffer, durationSec } = await encodeVideoToAnimatedWebp(
@@ -577,7 +587,11 @@ app.post('/api/send-sticker', async (req, res) => {
         inExt,
         maxDur,
       );
-      const audioResult = await extractOpusAudio(videoBuffer, inExt, durationSec);
+      let audioResult = await extractOpusAudio(videoBuffer, inExt, durationSec);
+      if (!audioResult && audioBase64 && typeof audioBase64 === 'string') {
+        const wavBuffer = Buffer.from(audioBase64, 'base64');
+        audioResult = await extractOpusAudio(wavBuffer, 'wav', durationSec);
+      }
 
       const { audioSent } = await sendSoundSticker(target, webpBuffer, true, audioResult);
       const destText = target.isChannel ? `saluran "${target.label}"` : 'chat WA Anda';
