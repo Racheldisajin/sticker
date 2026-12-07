@@ -32,6 +32,8 @@ export interface StickerEditConfig {
   includeAudio: boolean;
 }
 
+export type WaSendMode = 'video-square' | 'sound-sticker';
+
 export interface GeneratedSticker {
   id: string;
   kind: MediaKind;
@@ -52,6 +54,10 @@ export interface GeneratedSticker {
   audioPreviewUrl?: string;
   audioSizeBytes?: number;
   audioDurationMs?: number;
+  sourceMediaFile?: File;
+  trimStart?: number;
+  trimEnd?: number;
+  speed?: number;
   createdAt: number;
 }
 

@@ -179,14 +179,17 @@ async function wrapStaticWebpAsAnimated(webpBuffer, seconds) {
  * Extracts audio from MP4/WebM/WAV into OGG/Opus mono 48kHz with asetpts=N/SR/TB
  * (fixes negative PTS on AAC tracks that prevent WhatsApp from playing Sound Stickers).
  */
-async function extractOpusAudio(inputBuffer, inputExt, maxSeconds = 30) {
+async function extractOpusAudio(inputBuffer, inputExt, maxSeconds = 30, startSec = 0) {
   const inPath = tmpFile(inputExt);
   const outPath = tmpFile('ogg');
   await fsp.writeFile(inPath, inputBuffer);
 
   try {
-    await execFileAsync(ffmpegPath, [
-      '-y',
+    const args = ['-y'];
+    if (startSec > 0) {
+      args.push('-ss', String(startSec));
+    }
+    args.push(
       '-i',
       inPath,
       '-vn',
@@ -205,7 +208,8 @@ async function extractOpusAudio(inputBuffer, inputExt, maxSeconds = 30) {
       '-f',
       'ogg',
       outPath,
-    ]);
+    );
+    await execFileAsync(ffmpegPath, args);
 
     if (!fs.existsSync(outPath)) return null;
     const oggBuffer = await fsp.readFile(outPath);
@@ -316,6 +320,103 @@ async function encodeVideoToAnimatedWebp(inputBuffer, inputExt, requestedSeconds
     );
   } finally {
     await fsp.rm(inPath, { force: true }).catch(() => {});
+  }
+}
+
+/**
+ * Encodes video (plus optional fallback audio buffer) into a WhatsApp-ready 512x512 1:1
+ * H.264/AAC MP4 video with sound so it plays reliably with audio toggle in Channels and Chats.
+ */
+async function encodeVideoToSquareMp4(
+  videoBuffer,
+  videoExt,
+  maxSeconds = 10,
+  extraAudioBuffer = null,
+  extraAudioExt = 'wav',
+  extraStartSec = 0,
+) {
+  const inVideoPath = tmpFile(videoExt);
+  const outMp4Path = tmpFile('mp4');
+  let inAudioPath = null;
+  await fsp.writeFile(inVideoPath, videoBuffer);
+
+  try {
+    const args = ['-y', '-i', inVideoPath];
+    if (extraAudioBuffer) {
+      inAudioPath = tmpFile(extraAudioExt);
+      await fsp.writeFile(inAudioPath, extraAudioBuffer);
+      if (extraStartSec > 0) {
+        args.push('-ss', String(extraStartSec));
+      }
+      args.push('-i', inAudioPath);
+    }
+
+    args.push(
+      '-vf',
+      'scale=512:512:force_original_aspect_ratio=increase,crop=512:512',
+      '-c:v',
+      'libx264',
+      '-preset',
+      'veryfast',
+      '-pix_fmt',
+      'yuv420p',
+    );
+
+    if (inAudioPath) {
+      args.push(
+        '-map',
+        '0:v:0',
+        '-map',
+        '1:a:0?',
+        '-af',
+        'asetpts=N/SR/TB',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '96k',
+        '-ac',
+        '1',
+        '-shortest',
+      );
+    } else {
+      args.push('-af', 'asetpts=N/SR/TB', '-c:a', 'aac', '-b:a', '96k', '-ac', '1');
+    }
+
+    args.push('-t', String(Math.max(1, maxSeconds)), '-movflags', '+faststart', outMp4Path);
+
+    try {
+      await execFileAsync(ffmpegPath, args);
+    } catch {
+      // Retry video-only if input stream had no audio at all
+      await execFileAsync(ffmpegPath, [
+        '-y',
+        '-i',
+        inVideoPath,
+        '-vf',
+        'scale=512:512:force_original_aspect_ratio=increase,crop=512:512',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-pix_fmt',
+        'yuv420p',
+        '-an',
+        '-t',
+        String(Math.max(1, maxSeconds)),
+        '-movflags',
+        '+faststart',
+        outMp4Path,
+      ]);
+      const silentMp4 = await fsp.readFile(outMp4Path);
+      return { mp4Buffer: silentMp4, hasAudio: false };
+    }
+
+    const mp4Buffer = await fsp.readFile(outMp4Path);
+    return { mp4Buffer, hasAudio: true };
+  } finally {
+    await fsp.rm(inVideoPath, { force: true }).catch(() => {});
+    await fsp.rm(outMp4Path, { force: true }).catch(() => {});
+    if (inAudioPath) await fsp.rm(inAudioPath, { force: true }).catch(() => {});
   }
 }
 
@@ -567,7 +668,21 @@ app.post('/api/send-sticker', async (req, res) => {
       });
     }
 
-    const { to, stickerBase64, videoBase64, videoMime, seconds, audioBase64 } = req.body || {};
+    const {
+      to,
+      sendMode,
+      stickerBase64,
+      videoBase64,
+      videoMime,
+      width,
+      height,
+      seconds,
+      jpegThumbnailBase64,
+      audioBase64,
+      sourceAudioBase64,
+      sourceAudioMime,
+      trimStart,
+    } = req.body || {};
     if (!stickerBase64 && !videoBase64) {
       return res.status(400).json({
         success: false,
@@ -577,18 +692,70 @@ app.post('/api/send-sticker', async (req, res) => {
 
     const creds = client.getCredentials?.() ?? client.auth?.getCurrentCredentials?.() ?? null;
     const target = await resolveTargetRecipient(to, creds?.meJid || connectedUser?.id);
+    const useSquareVideoMode = sendMode !== 'sound-sticker';
 
-    // Path 1: Video -> Animated WebP + OGG/Opus Sound Sticker (Resbot .sa / .upch protocol)
+    // Path 1: Video input
     if (videoBase64 && typeof videoBase64 === 'string') {
       if (!ffmpegAvailable) {
         return res.status(500).json({
           success: false,
-          error: 'FFmpeg tidak tersedia di server bot untuk membuat stiker video.',
+          error: 'FFmpeg tidak tersedia di server bot untuk memproses stiker video.',
         });
       }
       const videoBuffer = decodeBase64Payload(videoBase64);
       const inExt = detectVideoExtension(videoBuffer, videoMime);
       const maxDur = Math.min(30, Math.max(2, Number(seconds) || 10));
+
+      let extraAudioBuf = null;
+      let extraAudioExt = 'wav';
+      let extraStart = 0;
+      if (audioBase64 && typeof audioBase64 === 'string') {
+        extraAudioBuf = decodeBase64Payload(audioBase64);
+        extraAudioExt = 'wav';
+      } else if (sourceAudioBase64 && typeof sourceAudioBase64 === 'string') {
+        extraAudioBuf = decodeBase64Payload(sourceAudioBase64);
+        extraAudioExt = detectVideoExtension(extraAudioBuf, sourceAudioMime || 'video/mp4');
+        extraStart = Math.max(0, Number(trimStart) || 0);
+      }
+
+      if (useSquareVideoMode) {
+        const { mp4Buffer, hasAudio } = await encodeVideoToSquareMp4(
+          videoBuffer,
+          inExt,
+          maxDur,
+          extraAudioBuf,
+          extraAudioExt,
+          extraStart,
+        );
+
+        const videoPayload = {
+          type: 'video',
+          media: mp4Buffer,
+          mimetype: 'video/mp4',
+          width: Number(width) || 512,
+          height: Number(height) || 512,
+          seconds: Math.max(1, Math.round(maxDur)),
+        };
+        if (jpegThumbnailBase64 && typeof jpegThumbnailBase64 === 'string') {
+          videoPayload.jpegThumbnail = decodeBase64Payload(jpegThumbnailBase64);
+        }
+
+        if (target.isChannel) {
+          await client.newsletter.send(target.jid, videoPayload);
+        } else {
+          await client.message.send(target.jid, videoPayload);
+        }
+
+        const destText = target.isChannel ? `saluran "${target.label}"` : 'chat WA Anda';
+        return res.json({
+          success: true,
+          toJid: target.jid,
+          audioSent: hasAudio,
+          note: hasAudio
+            ? `Video Stiker 1:1 bersuara dikirim ke ${destText}.`
+            : `Video 1:1 dikirim ke ${destText} (tanpa trek audio).`,
+        });
+      }
 
       const { webpBuffer, durationSec } = await encodeVideoToAnimatedWebp(
         videoBuffer,
@@ -596,9 +763,8 @@ app.post('/api/send-sticker', async (req, res) => {
         maxDur,
       );
       let audioResult = await extractOpusAudio(videoBuffer, inExt, durationSec);
-      if (!audioResult && audioBase64 && typeof audioBase64 === 'string') {
-        const wavBuffer = decodeBase64Payload(audioBase64);
-        audioResult = await extractOpusAudio(wavBuffer, 'wav', durationSec);
+      if (!audioResult && extraAudioBuf) {
+        audioResult = await extractOpusAudio(extraAudioBuf, extraAudioExt, durationSec, extraStart);
       }
 
       const { audioSent } = await sendSoundSticker(target, webpBuffer, true, audioResult);

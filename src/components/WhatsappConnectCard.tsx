@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { BotStatusResponse, DEFAULT_CHANNEL_URL } from '../hooks/useWhatsappBot';
-import { GeneratedSticker } from '../types/sticker';
+import { GeneratedSticker, WaSendMode } from '../types/sticker';
 
 interface WhatsappConnectCardProps {
   sticker: GeneratedSticker | null;
@@ -10,6 +10,8 @@ interface WhatsappConnectCardProps {
   onBotTokenChange: (val: string) => void;
   targetRecipient: string;
   onTargetRecipientChange: (val: string) => void;
+  sendMode: WaSendMode;
+  onSendModeChange: (val: WaSendMode) => void;
   botState: BotStatusResponse | null;
   isChecking: boolean;
   isSending: boolean;
@@ -31,6 +33,8 @@ export function WhatsappConnectCard({
   onBotTokenChange,
   targetRecipient,
   onTargetRecipientChange,
+  sendMode,
+  onSendModeChange,
   botState,
   isChecking,
   isSending,
@@ -269,6 +273,37 @@ export function WhatsappConnectCard({
                   ? 'Kirim Stiker ke Saluran WA'
                   : 'Kirim Stiker ke Akun WA'}
             </button>
+          </div>
+
+          <div>
+            <span className="block text-xs font-semibold">Format Kirim Video ke WhatsApp</span>
+            <div className="mt-1.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => onSendModeChange('video-square')}
+                className={`min-h-[44px] rounded-md border px-3 text-left text-xs font-semibold ${
+                  sendMode === 'video-square'
+                    ? 'border-[var(--accent-bg)] bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                    : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                }`}
+              >
+                Video Kotak 1:1 Bersuara (MP4)
+              </button>
+              <button
+                type="button"
+                onClick={() => onSendModeChange('sound-sticker')}
+                className={`min-h-[44px] rounded-md border px-3 text-left text-xs font-semibold ${
+                  sendMode === 'sound-sticker'
+                    ? 'border-[var(--accent-bg)] bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                    : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                }`}
+              >
+                Stiker Suara (WebP .sa)
+              </button>
+            </div>
+            <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+              Video Kotak 1:1 Bersuara (MP4) pasti berbunyi di Saluran maupun Chat WA; Stiker Suara (WebP .sa) hanya berbunyi pada akun WA yang sudah mendapat fitur Sound Sticker.
+            </p>
           </div>
 
           {sticker?.audioBlob && (

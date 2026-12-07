@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { BotStatusResponse } from '../hooks/useWhatsappBot';
 import { buildWaMeUrl } from '../lib/waLinks';
-import { GeneratedSticker } from '../types/sticker';
+import { GeneratedSticker, WaSendMode } from '../types/sticker';
 
 interface AddToWaModalProps {
   open: boolean;
@@ -15,6 +15,8 @@ interface AddToWaModalProps {
   onBotTokenChange: (val: string) => void;
   targetRecipient: string;
   onTargetRecipientChange: (val: string) => void;
+  sendMode: WaSendMode;
+  onSendModeChange: (val: WaSendMode) => void;
   botState: BotStatusResponse | null;
   isChecking: boolean;
   isSending: boolean;
@@ -45,6 +47,8 @@ export function AddToWaModal({
   onBotTokenChange,
   targetRecipient,
   onTargetRecipientChange,
+  sendMode,
+  onSendModeChange,
   botState,
   isChecking,
   isSending,
@@ -344,6 +348,33 @@ export function AddToWaModal({
                     placeholder="https://whatsapp.com/channel/... atau kosongkan"
                     className="font-mono-num mt-1 min-h-[44px] w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs"
                   />
+                </div>
+                <div>
+                  <span className="block text-xs font-semibold">Format Kirim Video</span>
+                  <div className="mt-1.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      onClick={() => onSendModeChange('video-square')}
+                      className={`min-h-[44px] rounded-md border px-3 text-xs font-semibold ${
+                        sendMode === 'video-square'
+                          ? 'border-[var(--accent-bg)] bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-surface)]'
+                      }`}
+                    >
+                      Video Kotak 1:1 (MP4 Bersuara)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSendModeChange('sound-sticker')}
+                      className={`min-h-[44px] rounded-md border px-3 text-xs font-semibold ${
+                        sendMode === 'sound-sticker'
+                          ? 'border-[var(--accent-bg)] bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-surface)]'
+                      }`}
+                    >
+                      Stiker Suara (WebP .sa)
+                    </button>
+                  </div>
                 </div>
                 <button
                   type="button"

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { blobToBase64 } from '../lib/audioExtractor';
-import { GeneratedSticker } from '../types/sticker';
+import { GeneratedSticker, WaSendMode } from '../types/sticker';
 
 export interface BotStatusResponse {
   status: 'connecting' | 'qr' | 'connected' | 'disconnected';
@@ -29,6 +29,11 @@ export function useWhatsappBot() {
     const saved = window.localStorage.getItem('stikerwa_target_recipient');
     return saved !== null ? saved : DEFAULT_CHANNEL_URL;
   });
+  const [sendMode, setSendMode] = useState<WaSendMode>(() => {
+    if (typeof window === 'undefined') return 'video-square';
+    const saved = window.localStorage.getItem('stikerwa_send_mode');
+    return saved === 'sound-sticker' ? 'sound-sticker' : 'video-square';
+  });
 
   const [botState, setBotState] = useState<BotStatusResponse | null>(null);
   const [isChecking, setIsChecking] = useState(false);
@@ -51,6 +56,10 @@ export function useWhatsappBot() {
   useEffect(() => {
     window.localStorage.setItem('stikerwa_target_recipient', targetRecipient);
   }, [targetRecipient]);
+
+  useEffect(() => {
+    window.localStorage.setItem('stikerwa_send_mode', sendMode);
+  }, [sendMode]);
 
   const buildHeaders = useCallback((): Record<string, string> => {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -175,12 +184,21 @@ export function useWhatsappBot() {
         const videoBase64 = isVideoFile ? await blobToBase64(sticker.blob) : null;
         const audioBase64 =
           sendAudioToo && sticker.audioBlob ? await blobToBase64(sticker.audioBlob) : null;
+        const sourceAudioBase64 =
+          isVideoFile &&
+          sendAudioToo &&
+          !audioBase64 &&
+          sticker.sourceMediaFile &&
+          sticker.sourceMediaFile.size <= 10 * 1024 * 1024
+            ? await blobToBase64(sticker.sourceMediaFile)
+            : null;
 
         const res = await fetch(`${normalizedUrl}/api/send-sticker`, {
           method: 'POST',
           headers: buildHeaders(),
           body: JSON.stringify({
             to: targetPhone.trim() || 'self',
+            sendMode,
             stickerBase64,
             videoBase64,
             videoMime: isVideoFile ? sticker.mimeType : undefined,
@@ -191,6 +209,9 @@ export function useWhatsappBot() {
               : undefined,
             jpegThumbnailBase64: sticker.thumbnailBase64,
             audioBase64,
+            sourceAudioBase64,
+            sourceAudioMime: sourceAudioBase64 ? sticker.sourceMediaFile?.type : undefined,
+            trimStart: sticker.trimStart,
           }),
         });
 
@@ -221,7 +242,7 @@ export function useWhatsappBot() {
         setIsSending(false);
       }
     },
-    [normalizedUrl, buildHeaders],
+    [normalizedUrl, buildHeaders, sendMode],
   );
 
   return {
@@ -231,6 +252,8 @@ export function useWhatsappBot() {
     setBotToken,
     targetRecipient,
     setTargetRecipient,
+    sendMode,
+    setSendMode,
     botState,
     isConnected: botState?.status === 'connected',
     isChecking,

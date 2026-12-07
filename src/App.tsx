@@ -402,6 +402,10 @@ export function App() {
             audioPreviewUrl,
             audioSizeBytes,
             audioDurationMs,
+            sourceMediaFile: config.includeAudio ? loadedMedia.file : undefined,
+            trimStart: config.trimStart,
+            trimEnd: config.trimEnd,
+            speed: config.speed,
             createdAt: Date.now(),
           };
         });
@@ -848,6 +852,8 @@ export function App() {
           onBotTokenChange={bot.setBotToken}
           targetRecipient={bot.targetRecipient}
           onTargetRecipientChange={bot.setTargetRecipient}
+          sendMode={bot.sendMode}
+          onSendModeChange={bot.setSendMode}
           botState={bot.botState}
           isChecking={bot.isChecking}
           isSending={bot.isSending}
@@ -898,6 +904,8 @@ export function App() {
         onBotTokenChange={bot.setBotToken}
         targetRecipient={bot.targetRecipient}
         onTargetRecipientChange={bot.setTargetRecipient}
+        sendMode={bot.sendMode}
+        onSendModeChange={bot.setSendMode}
         botState={bot.botState}
         isChecking={bot.isChecking}
         isSending={bot.isSending}
