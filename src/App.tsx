@@ -3,7 +3,7 @@ import { AddToWaModal } from './components/AddToWaModal';
 import { GuideModal } from './components/GuideModal';
 import { LineStickerPanel } from './components/LineStickerPanel';
 import { SettingsModal } from './components/SettingsModal';
-import { useWhatsappBot } from './hooks/useWhatsappBot';
+import { DEFAULT_CHANNEL_URL, useWhatsappBot } from './hooks/useWhatsappBot';
 import { extractAudioClipFromMedia } from './lib/audioExtractor';
 import {
   AnimatedExportProgress,
@@ -434,7 +434,17 @@ export function App() {
   const handlePrimarySendToWa = () => {
     if (!generated) return;
     if (bot.isConnected) {
-      void bot.sendStickerToWa(generated, bot.targetRecipient || 'self', true);
+      void bot.sendStickerToWa(generated, 'self', true);
+    } else {
+      setAddToWaOpen(true);
+    }
+  };
+
+  const handleSendToChannel = () => {
+    if (!generated) return;
+    if (bot.isConnected) {
+      const channelTarget = isChannelTarget ? bot.targetRecipient : DEFAULT_CHANNEL_URL;
+      void bot.sendStickerToWa(generated, channelTarget, true);
     } else {
       setAddToWaOpen(true);
     }
@@ -929,31 +939,53 @@ export function App() {
                   </p>
                 )}
 
-                {/* Primary WA Action Button */}
-                <button
-                  type="button"
-                  disabled={bot.isSending}
-                  onClick={handlePrimarySendToWa}
-                  className="mt-4 inline-flex min-h-[48px] w-full max-w-[280px] items-center justify-center gap-2 rounded-full bg-[var(--accent-bg)] px-6 text-sm font-bold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
-                >
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <path
-                      d="M21 11.5A8.5 8.5 0 0 1 8.8 19.1L3 21L4.9 15.2A8.5 8.5 0 1 1 21 11.5Z"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                  <span>
-                    {bot.isSending
-                      ? 'Mengirim...'
-                      : bot.isConnected
-                        ? isChannelTarget
-                          ? 'Kirim ke saluran WA'
-                          : 'Kirim ke WA Saya'
-                        : 'Tambahkan ke WA'}
-                  </span>
-                </button>
+                {/* Primary WA Action Buttons */}
+                {bot.isConnected ? (
+                  <div className="mt-4 flex w-full flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      disabled={bot.isSending}
+                      onClick={handlePrimarySendToWa}
+                      className="inline-flex min-h-[48px] flex-1 basis-[180px] items-center justify-center gap-2 rounded-full bg-[var(--accent-bg)] px-5 text-sm font-bold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                    >
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                        <path
+                          d="M21 11.5A8.5 8.5 0 0 1 8.8 19.1L3 21L4.9 15.2A8.5 8.5 0 1 1 21 11.5Z"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                      <span>{bot.isSending ? 'Mengirim...' : 'Kirim ke WA Saya'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={bot.isSending}
+                      onClick={handleSendToChannel}
+                      className="inline-flex min-h-[48px] flex-1 basis-[180px] items-center justify-center gap-2 rounded-full border border-[var(--accent-bg)] bg-[var(--accent-soft)] px-5 text-sm font-bold text-[var(--accent-soft-fg)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                    >
+                      <span>{bot.isSending ? 'Mengirim...' : 'Kirim ke saluran WA'}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={bot.isSending}
+                    onClick={handlePrimarySendToWa}
+                    className="mt-4 inline-flex min-h-[48px] w-full max-w-[280px] items-center justify-center gap-2 rounded-full bg-[var(--accent-bg)] px-6 text-sm font-bold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <path
+                        d="M21 11.5A8.5 8.5 0 0 1 8.8 19.1L3 21L4.9 15.2A8.5 8.5 0 1 1 21 11.5Z"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <span>Tambahkan ke WA</span>
+                  </button>
+                )}
 
                 {!bot.isConnected && (
                   <p className="mt-2 text-center text-xs text-[var(--text-secondary)]">
