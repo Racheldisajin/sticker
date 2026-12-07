@@ -1,14 +1,12 @@
 import { ChangeEvent, DragEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { AddToWaModal } from './components/AddToWaModal';
-import { EditorControls } from './components/EditorControls';
 import { GuideModal } from './components/GuideModal';
-import { PackDrawer } from './components/PackDrawer';
-import { WhatsappConnectCard } from './components/WhatsappConnectCard';
-import { WhatsappPreview } from './components/WhatsappPreview';
+import { SettingsModal } from './components/SettingsModal';
 import { useWhatsappBot } from './hooks/useWhatsappBot';
 import { extractAudioClipFromMedia } from './lib/audioExtractor';
 import {
   AnimatedExportProgress,
+  formatBytes,
   generateStaticStickerWebp,
   renderStickerFrame,
 } from './lib/canvasRenderer';
@@ -57,15 +55,15 @@ function revokeStickerUrls(sticker: GeneratedSticker | null): void {
 
 export function App() {
   const [darkMode, setDarkMode] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return window.localStorage.getItem('stikerwa_theme') === 'dark';
+    if (typeof window === 'undefined') return true;
+    const saved = window.localStorage.getItem('stikerwa_theme');
+    return saved ? saved === 'dark' : true;
   });
 
+  const [modeTab, setModeTab] = useState<'video' | 'image'>('video');
   const [loadedMedia, setLoadedMedia] = useState<LoadedMedia | null>(null);
   const [customAudioFile, setCustomAudioFile] = useState<File | null>(null);
   const [config, setConfig] = useState<StickerEditConfig>(DEFAULT_EDIT_CONFIG);
-  const [isPlayingPreview, setIsPlayingPreview] = useState(true);
-  const [previewSoundOn, setPreviewSoundOn] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
 
   const [isGenerating, setIsGenerating] = useState(false);
@@ -74,6 +72,7 @@ export function App() {
   const [shareNotice, setShareNotice] = useState<string | null>(null);
 
   const [generated, setGenerated] = useState<GeneratedSticker | null>(null);
+  const [resultMuted, setResultMuted] = useState(true);
   const [packStickers, setPackStickers] = useState<GeneratedSticker[]>([]);
   const [packMeta, setPackMeta] = useState<StickerPackMeta>({
     title: 'Stiker Harian WA',
@@ -81,8 +80,12 @@ export function App() {
   });
   const [isExportingPack, setIsExportingPack] = useState(false);
   const [packError, setPackError] = useState<string | null>(null);
+
   const [guideOpen, setGuideOpen] = useState(false);
   const [addToWaOpen, setAddToWaOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<'edit' | 'bot' | 'pack'>('bot');
+
   const [myWaPhone, setMyWaPhone] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
     return window.localStorage.getItem('stikerwa_my_phone') || '';
@@ -94,8 +97,11 @@ export function App() {
 
   const bot = useWhatsappBot();
 
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hiddenCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const resultVideoRef = useRef<HTMLVideoElement | null>(null);
+  const resultAudioRef = useRef<HTMLAudioElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const audioInputRef = useRef<HTMLInputElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -115,64 +121,14 @@ export function App() {
     };
   }, [loadedMedia]);
 
+  // Keep hidden canvas updated for thumbnails/preview when needed
   useEffect(() => {
-    if (loadedMedia?.videoEl) {
-      loadedMedia.videoEl.muted = !previewSoundOn;
-    }
-  }, [loadedMedia, previewSoundOn]);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
+    const canvas = hiddenCanvasRef.current;
     if (!canvas || !loadedMedia) return;
-
     if (loadedMedia.kind === 'image' && loadedMedia.imageEl) {
       renderStickerFrame(canvas, loadedMedia.imageEl, config, WA_STICKER_SIZE);
-      return;
     }
-
-    const video = loadedMedia.videoEl;
-    if (!video) return;
-
-    let rafId = 0;
-    let active = true;
-
-    video.playbackRate = config.speed;
-    video.muted = !previewSoundOn;
-
-    const tick = () => {
-      if (!active) return;
-      if (video.currentTime < config.trimStart || video.currentTime > config.trimEnd) {
-        video.currentTime = config.trimStart;
-      }
-      if (video.readyState >= 2) {
-        renderStickerFrame(canvas, video, config, WA_STICKER_SIZE);
-      }
-      if (isPlayingPreview && !isGenerating) {
-        rafId = requestAnimationFrame(tick);
-      }
-    };
-
-    if (isPlayingPreview && !isGenerating) {
-      video.play().catch(() => {
-        if (!video.muted) {
-          video.muted = true;
-          setPreviewSoundOn(false);
-          video.play().catch(() => {});
-        }
-      });
-      rafId = requestAnimationFrame(tick);
-    } else {
-      video.pause();
-      if (video.readyState >= 2) {
-        renderStickerFrame(canvas, video, config, WA_STICKER_SIZE);
-      }
-    }
-
-    return () => {
-      active = false;
-      cancelAnimationFrame(rafId);
-    };
-  }, [loadedMedia, config, isPlayingPreview, isGenerating, previewSoundOn]);
+  }, [loadedMedia, config]);
 
   const loadFile = useCallback(async (file: File) => {
     setErrorMsg(null);
@@ -184,7 +140,7 @@ export function App() {
       file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
 
     if (!isVideo && !isImage) {
-      setErrorMsg('Format file tidak didukung. Pilih foto (JPG, PNG, WebP) atau video (MP4, WebM, MOV).');
+      setErrorMsg('Format file tidak didukung. Pilih video (MP4/MOV/WEBM) atau gambar (JPG/PNG/WebP).');
       return;
     }
 
@@ -199,6 +155,7 @@ export function App() {
           el.src = objectUrl;
         });
 
+        setModeTab('image');
         setLoadedMedia({
           kind: 'image',
           name: file.name,
@@ -218,13 +175,14 @@ export function App() {
         await new Promise<void>((resolve, reject) => {
           video.onloadeddata = () => resolve();
           video.onerror = () =>
-            reject(new Error('File video MP4/WebM gagal dimuat. Pastikan codec standar (H.264/VP8/VP9).'));
+            reject(new Error('Video gagal dimuat. Pastikan format MP4/MOV/WEBM standar.'));
           video.src = objectUrl;
         });
 
         const rawDuration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 4;
-        const initialEnd = Math.min(rawDuration, 4, WA_MAX_VIDEO_SECONDS);
+        const initialEnd = Math.min(rawDuration, 6, WA_MAX_VIDEO_SECONDS);
 
+        setModeTab('video');
         setLoadedMedia({
           kind: 'video',
           name: file.name,
@@ -238,7 +196,6 @@ export function App() {
           trimStart: 0,
           trimEnd: Number(initialEnd.toFixed(1)),
         });
-        setIsPlayingPreview(true);
         setGenerated(null);
       }
     } catch (err) {
@@ -253,6 +210,12 @@ export function App() {
     e.target.value = '';
   };
 
+  const handleAudioInput = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] ?? null;
+    setCustomAudioFile(file);
+    e.target.value = '';
+  };
+
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
@@ -260,39 +223,40 @@ export function App() {
     if (file) void loadFile(file);
   };
 
-  const handleLoadSamplePhoto = async () => {
-    try {
-      const file = await createSamplePhotoFile();
-      await loadFile(file);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal membuat foto contoh.');
-    }
-  };
-
-  const handleLoadSampleVideo = async () => {
+  const handleLoadSample = async () => {
     try {
       setErrorMsg(null);
-      setProgress({
-        phase: 'sampling',
-        current: 1,
-        total: 1,
-        message: 'Menyiapkan video animasi contoh...',
-      });
-      const file = await createSampleVideoFile();
-      await loadFile(file);
+      if (modeTab === 'image') {
+        const file = await createSamplePhotoFile();
+        await loadFile(file);
+      } else {
+        setProgress({
+          phase: 'sampling',
+          current: 1,
+          total: 1,
+          message: 'Menyiapkan video contoh...',
+        });
+        const file = await createSampleVideoFile();
+        await loadFile(file);
+      }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal membuat video contoh.');
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyiapkan contoh.');
     } finally {
       setProgress(null);
     }
   };
 
   const handleGenerate = async () => {
-    if (!loadedMedia) return;
+    if (!loadedMedia) {
+      fileInputRef.current?.click();
+      return;
+    }
+
     setErrorMsg(null);
     setShareNotice(null);
     bot.clearSendNotice();
     setIsGenerating(true);
+    setResultMuted(true);
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -312,7 +276,7 @@ export function App() {
           phase: 'sampling',
           current: 1,
           total: 2,
-          message: 'Mengekstrak klip audio...',
+          message: 'Mengekstrak audio...',
         });
         const audioStart = customAudioFile ? 0 : config.trimStart;
         const audioEnd = customAudioFile ? WA_MAX_VIDEO_SECONDS : config.trimEnd;
@@ -374,7 +338,7 @@ export function App() {
               phase: 'encoding',
               current: Math.round(elapsed * 10),
               total: Math.max(1, Math.round(total * 10)),
-              message: `Membuat stiker video (${elapsed.toFixed(1)}s / ${total.toFixed(1)}s)...`,
+              message: `Memproses stiker (${elapsed.toFixed(1)}s / ${total.toFixed(1)}s)...`,
             });
           },
           controller.signal,
@@ -412,9 +376,9 @@ export function App() {
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
-        setErrorMsg('Proses pembuatan stiker dibatalkan.');
+        setErrorMsg('Proses dibatalkan.');
       } else {
-        setErrorMsg(err instanceof Error ? err.message : 'Gagal membuat file WebP.');
+        setErrorMsg(err instanceof Error ? err.message : 'Gagal membuat stiker.');
       }
     } finally {
       setIsGenerating(false);
@@ -423,45 +387,61 @@ export function App() {
     }
   };
 
-  const handleCancelGenerate = () => {
-    abortControllerRef.current?.abort();
+  const handleToggleSpeaker = () => {
+    const nextMuted = !resultMuted;
+    setResultMuted(nextMuted);
+
+    if (generated?.kind === 'video' && resultVideoRef.current) {
+      resultVideoRef.current.muted = nextMuted;
+      if (!nextMuted) {
+        resultVideoRef.current.currentTime = 0;
+        void resultVideoRef.current.play().catch(() => {});
+      }
+    } else if (resultAudioRef.current) {
+      if (nextMuted) {
+        resultAudioRef.current.pause();
+        resultAudioRef.current.currentTime = 0;
+      } else {
+        resultAudioRef.current.currentTime = 0;
+        void resultAudioRef.current.play().catch(() => {});
+      }
+    }
+  };
+
+  const handlePrimarySendToWa = () => {
+    if (!generated) return;
+    if (bot.isConnected) {
+      void bot.sendStickerToWa(generated, bot.targetRecipient || 'self', true);
+    } else {
+      setAddToWaOpen(true);
+    }
   };
 
   const handleDownloadSticker = (sticker: GeneratedSticker) => {
     triggerDownload(sticker.blob, sticker.name);
   };
 
-  const handleDownloadAudio = (sticker: GeneratedSticker) => {
-    if (!sticker.audioBlob) return;
-    const wavName = sticker.name.replace(/\.webp$/i, '') + '-suara.wav';
-    triggerDownload(sticker.audioBlob, wavName);
+  const handleOpenWaMe = (sticker: GeneratedSticker, phoneInput: string) => {
+    triggerDownload(sticker.blob, sticker.name);
+    const waMeUrl = buildWaMeUrl(phoneInput);
+    window.open(waMeUrl, '_blank', 'noopener,noreferrer');
+    setShareNotice(`File ${sticker.name} diunduh dan ${waMeUrl} dibuka.`);
   };
 
   const handleShareToWa = async (sticker: GeneratedSticker) => {
     setShareNotice(null);
     const file = new File([sticker.blob], sticker.name, { type: sticker.mimeType });
-    const nav = navigator as Navigator & {
-      canShare?: (data?: ShareData) => boolean;
-    };
+    const nav = navigator as Navigator & { canShare?: (data?: ShareData) => boolean };
 
     if (typeof nav.share === 'function' && nav.canShare?.({ files: [file] })) {
       try {
-        await nav.share({
-          files: [file],
-          title: 'Stiker WhatsApp',
-        });
-        setShareNotice('Dialog berbagi terbuka. Pilih WhatsApp atau Sticker Maker.');
+        await nav.share({ files: [file], title: 'Stiker WhatsApp' });
       } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
-          return;
-        }
-        setShareNotice('Berbagi dibatalkan atau tidak diizinkan browser. Gunakan tombol Unduh.');
+        if (err instanceof DOMException && err.name === 'AbortError') return;
       }
     } else {
       triggerDownload(sticker.blob, sticker.name);
-      setShareNotice(
-        `Browser desktop tidak mendukung Share file langsung. File ${sticker.name} telah diunduh agar bisa dikirim di WhatsApp Web.`,
-      );
+      setShareNotice(`File ${sticker.name} diunduh (Share langsung hanya tersedia di browser HP).`);
     }
   };
 
@@ -474,15 +454,6 @@ export function App() {
     });
   };
 
-  const handleRemoveFromPack = (id: string) => {
-    setPackStickers((prev) => prev.filter((s) => s.id !== id));
-  };
-
-  const handleClearPack = () => {
-    setPackStickers([]);
-    setPackError(null);
-  };
-
   const handleExportPack = async () => {
     setPackError(null);
     setIsExportingPack(true);
@@ -490,61 +461,42 @@ export function App() {
       const { blob, filename } = await buildWastickersArchive(packStickers, packMeta);
       triggerDownload(blob, filename);
     } catch (err) {
-      setPackError(err instanceof Error ? err.message : 'Gagal mengekspor paket .wastickers.');
+      setPackError(err instanceof Error ? err.message : 'Gagal ekspor .wastickers.');
     } finally {
       setIsExportingPack(false);
     }
   };
 
-  const handlePrimaryAddToWa = (sticker: GeneratedSticker) => {
-    if (bot.isConnected) {
-      void bot.sendStickerToWa(sticker, bot.targetRecipient || 'self', true);
-    } else {
-      setAddToWaOpen(true);
-    }
-  };
-
-  const handleOpenWaMe = (sticker: GeneratedSticker, phoneInput: string) => {
-    triggerDownload(sticker.blob, sticker.name);
-    const waMeUrl = buildWaMeUrl(phoneInput);
-    window.open(waMeUrl, '_blank', 'noopener,noreferrer');
-    setShareNotice(
-      sticker.fileExtension === 'webp'
-        ? `File ${sticker.name} telah diunduh dan ${waMeUrl} dibuka. Di WhatsApp Web/Desktop, klik ikon Stiker > Buat (+) lalu pilih file tersebut.`
-        : `Video stiker ${sticker.name} telah diunduh dan ${waMeUrl} dibuka. Di WhatsApp HP, buka menu Stiker > Buat (+) lalu pilih video tersebut agar suaranya tetap ada.`,
-    );
-  };
-
-  const isCurrentInPack = generated
-    ? packStickers.some((item) => item.id === generated.id)
-    : false;
+  const hasAudioInResult = Boolean(
+    generated && (generated.audioPreviewUrl || (generated.kind === 'video' && generated.audioBlob)),
+  );
+  const isChannelTarget =
+    bot.targetRecipient.includes('whatsapp.com/channel/') ||
+    bot.targetRecipient.includes('@newsletter');
 
   return (
-    <div className="min-h-screen bg-[var(--bg-page)] text-[var(--text-primary)]">
-      {/* Compact Header */}
+    <div className="flex min-h-screen flex-col bg-[var(--bg-page)] text-[var(--text-primary)]">
+      {/* Minimal Top Bar */}
       <header className="border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-2.5">
-            <svg
-              width="28"
-              height="28"
-              viewBox="0 0 28 28"
-              fill="none"
-              aria-hidden="true"
-              className="shrink-0"
-            >
+        <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+          <div className="flex items-center gap-2">
+            <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
               <path
                 d="M4 6C4 4.89543 4.89543 4 6 4H22C23.1046 4 24 4.89543 24 6V17L17 24H6C4.89543 24 4 23.1046 4 22V6Z"
                 fill="var(--accent-bg)"
               />
               <path d="M17 24V18C17 17.4477 17.4477 17 18 17H24L17 24Z" fill="#042f2e" fillOpacity="0.35" />
             </svg>
-            <span className="text-lg font-bold tracking-tight">StikerWA</span>
+            <span className="text-base font-bold tracking-tight">StikerWA</span>
           </div>
 
-          <nav aria-label="Menu utama" className="flex flex-wrap items-center gap-2">
-            <a
-              href="#koneksi-wa"
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsSection('bot');
+                setSettingsOpen(true);
+              }}
               className={`inline-flex min-h-[44px] items-center gap-2 rounded-md border px-3 text-xs font-semibold ${
                 bot.isConnected
                   ? 'border-[var(--accent-bg)] bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
@@ -553,344 +505,489 @@ export function App() {
             >
               <span
                 aria-hidden="true"
-                className={`h-2 w-2 rounded-full ${
-                  bot.isConnected ? 'bg-emerald-500' : 'bg-slate-400'
-                }`}
+                className={`h-2 w-2 rounded-full ${bot.isConnected ? 'bg-emerald-500' : 'bg-slate-400'}`}
               />
-              {bot.isConnected ? 'WA: Terhubung' : 'Hubungkan WA'}
-            </a>
-            <a
-              href="#paket-stiker"
-              className="inline-flex min-h-[44px] items-center rounded-md border border-[var(--border-hairline)] px-3 text-xs font-semibold hover:bg-[var(--bg-subtle)]"
-            >
-              Paket ({packStickers.length})
-            </a>
+              {bot.isConnected ? 'Bot WA Aktif' : 'Bot WA Offline'}
+            </button>
+
             <button
               type="button"
               onClick={() => setGuideOpen(true)}
               className="min-h-[44px] rounded-md border border-[var(--border-hairline)] px-3 text-xs font-semibold hover:bg-[var(--bg-subtle)]"
             >
-              Panduan Simpan ke WA
+              Panduan
             </button>
+
             <button
               type="button"
               onClick={() => setDarkMode((prev) => !prev)}
               aria-label={darkMode ? 'Aktifkan tema terang' : 'Aktifkan tema gelap'}
               className="min-h-[44px] rounded-md border border-[var(--border-hairline)] px-3 text-xs font-semibold hover:bg-[var(--bg-subtle)]"
             >
-              {darkMode ? 'Tema Terang' : 'Tema Gelap'}
+              {darkMode ? 'Terang' : 'Gelap'}
             </button>
-          </nav>
+          </div>
         </div>
       </header>
 
-      {/* Main Studio Workspace */}
-      <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
-        <div className="mb-6 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
-              Generator Stiker Foto & MP4 WhatsApp
-            </h1>
-            <p className="mt-1 text-sm text-[var(--text-secondary)]">
-              Unggah foto (jadi .webp) atau video MP4 (tetap MP4 bersuara), atur potongan dan teks, lalu klik Tambahkan ke WA.
-            </p>
-          </div>
-          {loadedMedia && (
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="min-h-[44px] shrink-0 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-4 text-sm font-semibold hover:bg-[var(--bg-subtle)]"
-            >
-              Ganti Foto / Video
-            </button>
-          )}
+      {/* Centered Simple Single-Card Studio */}
+      <main className="mx-auto flex w-full max-w-[540px] flex-1 flex-col justify-center px-4 py-8">
+        <div className="text-center">
+          <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
+            Buat Stiker Suara WhatsApp
+          </h1>
+          <p className="mt-1.5 text-sm text-[var(--text-secondary)]">
+            Ubah <strong className="text-[var(--text-primary)]">video</strong> atau{' '}
+            <strong className="text-[var(--text-primary)]">gambar + audio</strong> jadi stiker bersuara untuk WA.
+          </p>
         </div>
 
         <input
           ref={fileInputRef}
           id="media-upload"
           type="file"
-          accept="image/*,video/mp4,video/webm,video/quicktime"
+          accept={modeTab === 'video' ? 'video/mp4,video/webm,video/quicktime' : 'image/*'}
           onChange={handleFileInput}
           className="sr-only"
         />
+        <input
+          ref={audioInputRef}
+          id="custom-audio-upload"
+          type="file"
+          accept="audio/*,.mp3,.wav,.ogg,.m4a"
+          onChange={handleAudioInput}
+          className="sr-only"
+        />
+        <canvas ref={hiddenCanvasRef} width={WA_STICKER_SIZE} height={WA_STICKER_SIZE} className="sr-only" />
 
-        {errorMsg && (
-          <div
-            role="alert"
-            className="mb-5 flex items-center justify-between gap-3 rounded-md border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/60 dark:text-red-200"
-          >
-            <span>{errorMsg}</span>
-            <button
-              type="button"
-              onClick={() => setErrorMsg(null)}
-              className="min-h-[44px] shrink-0 rounded px-2.5 text-xs font-semibold underline"
+        {/* Main Card */}
+        <section
+          aria-label="Pembuat stiker WhatsApp"
+          className="mt-6 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4 sm:p-5"
+        >
+          {/* Mode Switcher + Gear Settings */}
+          <div className="flex items-center gap-2">
+            <div
+              role="tablist"
+              aria-label="Pilih tipe media"
+              className="grid flex-1 grid-cols-2 gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-page)] p-1"
             >
-              Tutup
-            </button>
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_390px]">
-          {/* Left Column: Focal Canvas & Controls */}
-          <div>
-            {!loadedMedia ? (
-              <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setIsDragging(true);
-                }}
-                onDragLeave={() => setIsDragging(false)}
-                onDrop={handleDrop}
-                className={`flex min-h-[360px] flex-col items-center justify-center rounded-lg border-2 border-dashed p-6 text-center transition-colors ${
-                  isDragging
-                    ? 'border-[var(--accent-bg)] bg-[var(--accent-soft)]/30'
-                    : 'border-[var(--border-hairline)] bg-[var(--bg-surface)]'
+              <button
+                type="button"
+                role="tab"
+                aria-selected={modeTab === 'video'}
+                onClick={() => setModeTab('video')}
+                className={`min-h-[44px] rounded-md text-sm font-semibold transition-colors ${
+                  modeTab === 'video'
+                    ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <p className="text-base font-bold">
-                  Tarik foto atau video MP4 ke sini
-                </p>
-                <p className="mt-1 max-w-md text-sm text-[var(--text-secondary)]">
-                  Mendukung JPG, PNG, WebP, GIF, serta video MP4, WebM, dan MOV bersuara. Semua diproses lokal di perangkat Anda.
-                </p>
+                Video
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={modeTab === 'image'}
+                onClick={() => setModeTab('image')}
+                className={`min-h-[44px] rounded-md text-sm font-semibold transition-colors ${
+                  modeTab === 'image'
+                    ? 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                Gambar
+              </button>
+            </div>
 
-                <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-                  <label
-                    htmlFor="media-upload"
-                    className="inline-flex min-h-[44px] items-center rounded-md bg-[var(--accent-bg)] px-5 text-sm font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
-                  >
-                    Pilih File dari Perangkat
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handleLoadSamplePhoto}
-                    className="min-h-[44px] rounded-md border border-[var(--border-hairline)] bg-[var(--bg-page)] px-4 text-sm font-semibold hover:bg-[var(--bg-subtle)]"
-                  >
-                    Coba Foto Contoh
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleLoadSampleVideo}
-                    className="min-h-[44px] rounded-md border border-[var(--border-hairline)] bg-[var(--bg-page)] px-4 text-sm font-semibold hover:bg-[var(--bg-subtle)]"
-                  >
-                    Coba Video Contoh
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div>
-                {/* Focal 512x512 Canvas Card */}
-                <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-4">
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <span className="block truncate text-sm font-bold">
-                        {loadedMedia.name}
-                      </span>
-                      <span className="font-mono-num text-xs text-[var(--text-secondary)]">
-                        {loadedMedia.kind === 'video' ? 'Stiker Video MP4 (Bersuara)' : 'Stiker Foto WebP'} - 512x512 px
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      {loadedMedia.kind === 'video' && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = !previewSoundOn;
-                              setPreviewSoundOn(next);
-                              const vid = loadedMedia.videoEl;
-                              if (vid) {
-                                vid.muted = !next;
-                                vid.volume = 1;
-                                if (next && isPlayingPreview) {
-                                  void vid.play().catch(() => {});
-                                }
-                              }
-                            }}
-                            className={`min-h-[44px] rounded-md border px-3 text-xs font-semibold ${
-                              previewSoundOn
-                                ? 'border-[var(--accent-bg)] bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
-                                : 'border-[var(--border-hairline)] hover:bg-[var(--bg-subtle)]'
-                            }`}
-                          >
-                            {previewSoundOn ? 'Suara: Aktif' : 'Aktifkan Suara'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const nextPlay = !isPlayingPreview;
-                              setIsPlayingPreview(nextPlay);
-                              const vid = loadedMedia.videoEl;
-                              if (vid) {
-                                if (nextPlay) {
-                                  vid.muted = !previewSoundOn;
-                                  void vid.play().catch(() => {});
-                                } else {
-                                  vid.pause();
-                                }
-                              }
-                            }}
-                            className="min-h-[44px] rounded-md border border-[var(--border-hairline)] px-3 text-xs font-semibold hover:bg-[var(--bg-subtle)]"
-                          >
-                            {isPlayingPreview ? 'Jeda' : 'Putar'}
-                          </button>
-                        </>
-                      )}
-                      {isGenerating ? (
-                        <button
-                          type="button"
-                          onClick={handleCancelGenerate}
-                          className="min-h-[44px] rounded-md border border-red-400 px-4 text-sm font-semibold text-red-700 hover:bg-red-50 dark:text-red-300 dark:hover:bg-red-950/40"
-                        >
-                          Batal
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={handleGenerate}
-                          className="min-h-[44px] rounded-md bg-[var(--accent-bg)] px-5 text-sm font-semibold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)]"
-                        >
-                          {loadedMedia.kind === 'video'
-                            ? 'Buat Stiker MP4 (Bersuara)'
-                            : 'Buat Stiker Foto (.webp)'}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {progress && (
-                    <div
-                      role="status"
-                      className="mb-3 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-3"
-                    >
-                      <div className="flex items-center justify-between text-xs font-semibold">
-                        <span>{progress.message}</span>
-                        <span className="font-mono-num">
-                          {progress.current}/{progress.total}
-                        </span>
-                      </div>
-                      <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-300 dark:bg-slate-700">
-                        <div
-                          className="h-full bg-[var(--accent-bg)] transition-all"
-                          style={{
-                            width: `${Math.round((progress.current / Math.max(1, progress.total)) * 100)}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="sticker-checkerboard mx-auto aspect-square w-full max-w-[380px] overflow-hidden rounded-md border border-[var(--border-hairline)]">
-                    <canvas
-                      ref={canvasRef}
-                      width={WA_STICKER_SIZE}
-                      height={WA_STICKER_SIZE}
-                      aria-label="Kanvas pratinjau stiker 512 kali 512 piksel"
-                      className="h-full w-full object-contain"
-                    />
-                  </div>
-                </div>
-
-                {/* Editor Tabs & Controls */}
-                <EditorControls
-                  mediaKind={loadedMedia.kind}
-                  videoDuration={loadedMedia.durationSec ?? 4}
-                  config={config}
-                  customAudioName={customAudioFile?.name ?? null}
-                  onSelectCustomAudio={setCustomAudioFile}
-                  onChange={setConfig}
-                  onReset={() => {
-                    setCustomAudioFile(null);
-                    setConfig((prev) => ({
-                      ...DEFAULT_EDIT_CONFIG,
-                      trimStart: 0,
-                      trimEnd:
-                        loadedMedia.kind === 'video'
-                          ? Number(
-                              Math.min(
-                                loadedMedia.durationSec ?? 4,
-                                4,
-                                WA_MAX_VIDEO_SECONDS,
-                              ).toFixed(1),
-                            )
-                          : prev.trimEnd,
-                    }));
-                  }}
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsSection(loadedMedia ? 'edit' : 'bot');
+                setSettingsOpen(true);
+              }}
+              aria-label="Buka pengaturan edit, bot WA, dan paket"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-page)] px-3 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="M12 15C13.6569 15 15 13.6569 15 12C15 10.3431 13.6569 9 12 9C10.3431 9 9 10.3431 9 12C9 13.6569 10.3431 15 12 15Z"
+                  stroke="currentColor"
+                  strokeWidth="2"
                 />
+                <path
+                  d="M19.4 15A1.65 1.65 0 0 0 19.73 16.82L19.79 16.88A2 2 0 1 1 16.96 19.71L16.9 19.65A1.65 1.65 0 0 0 15.08 19.32A1.65 1.65 0 0 0 14 20.85V21A2 2 0 1 1 10 21V20.91A1.65 1.65 0 0 0 8.92 19.4A1.65 1.65 0 0 0 7.1 19.73L7.04 19.79A2 2 0 1 1 4.21 16.96L4.27 16.9A1.65 1.65 0 0 0 4.6 15.08A1.65 1.65 0 0 0 3.07 14H3A2 2 0 1 1 3 10H3.09A1.65 1.65 0 0 0 4.6 8.92A1.65 1.65 0 0 0 4.27 7.1L4.21 7.04A2 2 0 1 1 7.04 4.21L7.1 4.27A1.65 1.65 0 0 0 8.92 4.6H9A1.65 1.65 0 0 0 10 3.07V3A2 2 0 1 1 14 3V3.09A1.65 1.65 0 0 0 15.08 4.6A1.65 1.65 0 0 0 16.9 4.27L16.96 4.21A2 2 0 1 1 19.79 7.04L19.73 7.1A1.65 1.65 0 0 0 19.4 8.92V9A1.65 1.65 0 0 0 20.93 10H21A2 2 0 1 1 21 14H20.91A1.65 1.65 0 0 0 19.4 15Z"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+          </div>
+
+          {/* File Selector Box */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragging(true);
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={handleDrop}
+            className={`mt-4 rounded-lg border p-3.5 transition-colors ${
+              isDragging
+                ? 'border-[#2563eb] bg-[#2563eb]/10'
+                : loadedMedia
+                  ? 'border-[#2563eb] bg-[var(--bg-page)]'
+                  : 'border-[var(--border-hairline)] bg-[var(--bg-page)]'
+            }`}
+          >
+            <label
+              htmlFor="media-upload"
+              className="flex min-h-[44px] items-center gap-3 text-left"
+            >
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]">
+                {modeTab === 'video' ? (
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <rect x="3" y="6" width="13" height="12" rx="2" stroke="currentColor" strokeWidth="1.8" />
+                    <path d="M16 10L21 7V17L16 14V10Z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
+                  </svg>
+                ) : (
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <rect x="3" y="4" width="18" height="16" rx="2" stroke="currentColor" strokeWidth="1.8" />
+                    <circle cx="8.5" cy="9.5" r="1.5" fill="currentColor" />
+                    <path d="M21 16L16 11L5 20" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
+                  </svg>
+                )}
+              </div>
+
+              <div className="min-w-0 flex-1">
+                {loadedMedia ? (
+                  <>
+                    <p className="truncate text-sm font-bold">
+                      {loadedMedia.name}{' '}
+                      <span className="font-mono-num font-normal text-[var(--text-secondary)]">
+                        ({formatBytes(loadedMedia.file.size)})
+                      </span>
+                    </p>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      {loadedMedia.kind === 'video'
+                        ? 'MP4/MOV/WEBM • ketuk untuk ganti video'
+                        : 'JPG/PNG/WebP • ketuk untuk ganti gambar'}
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-sm font-semibold">
+                      {modeTab === 'video' ? 'Pilih video MP4 / MOV / WEBM' : 'Pilih gambar JPG / PNG / WebP'}
+                    </p>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Tarik file ke sini atau ketuk untuk memilih (maks. 20 MB)
+                    </p>
+                  </>
+                )}
+              </div>
+            </label>
+
+            {modeTab === 'image' && (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2.5">
+                <label
+                  htmlFor="custom-audio-upload"
+                  className="inline-flex min-h-[44px] items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 text-xs font-semibold hover:bg-[var(--bg-subtle)]"
+                >
+                  {customAudioFile ? `Audio: ${customAudioFile.name}` : '+ Tambah Audio (MP3/WAV/OGG)'}
+                </label>
+                {customAudioFile && (
+                  <button
+                    type="button"
+                    onClick={() => setCustomAudioFile(null)}
+                    className="min-h-[44px] px-2 text-xs font-semibold text-red-500 hover:underline"
+                  >
+                    Hapus Audio
+                  </button>
+                )}
               </div>
             )}
           </div>
 
-          {/* Right Column: WA Preview & Save Actions */}
-          <WhatsappPreview
-            sticker={generated}
-            packCount={packStickers.length}
-            isInPack={isCurrentInPack}
-            isBotConnected={bot.isConnected}
-            botUserName={bot.botState?.user?.name}
-            isSendingToWa={bot.isSending}
-            waSendNotice={bot.sendNotice}
-            shareNotice={shareNotice}
-            onPrimaryAddToWa={handlePrimaryAddToWa}
-            onOpenWaMeDirect={(sticker) => handleOpenWaMe(sticker, myWaPhone)}
-            onDownload={handleDownloadSticker}
-            onDownloadAudio={handleDownloadAudio}
-            onShareToWa={handleShareToWa}
-            onAddToPack={handleAddToPack}
-            onOpenGuide={() => setGuideOpen(true)}
-          />
-        </div>
+          {!loadedMedia && (
+            <div className="mt-2 text-right">
+              <button
+                type="button"
+                onClick={handleLoadSample}
+                className="min-h-[44px] px-1 text-xs font-semibold text-[var(--text-secondary)] underline-offset-4 hover:text-[var(--text-primary)] hover:underline"
+              >
+                Coba pakai {modeTab === 'video' ? 'video contoh' : 'gambar contoh'}
+              </button>
+            </div>
+          )}
 
-        {/* Connect to Own WhatsApp Account Section */}
-        <WhatsappConnectCard
-          sticker={generated}
-          botUrl={bot.botUrl}
-          onBotUrlChange={bot.setBotUrl}
-          botToken={bot.botToken}
-          onBotTokenChange={bot.setBotToken}
-          targetRecipient={bot.targetRecipient}
-          onTargetRecipientChange={bot.setTargetRecipient}
-          sendMode={bot.sendMode}
-          onSendModeChange={bot.setSendMode}
-          botState={bot.botState}
-          isChecking={bot.isChecking}
-          isSending={bot.isSending}
-          isRequestingCode={bot.isRequestingCode}
-          pairingCode={bot.pairingCode}
-          connectError={bot.connectError}
-          sendNotice={bot.sendNotice}
-          onCheckStatus={() => void bot.checkStatus(false)}
-          onRequestPairingCode={(phone) => void bot.requestPairingCode(phone)}
-          onLogout={() => void bot.logout()}
-          onSendSticker={(sticker, phone, withAudio) =>
-            void bot.sendStickerToWa(sticker, phone, withAudio)
-          }
-        />
+          {/* Primary Generate Button */}
+          <div className="mt-4">
+            {isGenerating ? (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => abortControllerRef.current?.abort()}
+                  className="min-h-[48px] w-full rounded-lg border border-red-400 text-sm font-bold text-red-500 hover:bg-red-500/10"
+                >
+                  Batal ({progress?.message || 'Memproses...'})
+                </button>
+                {progress && (
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                    <div
+                      className="h-full bg-[#2563eb] transition-all"
+                      style={{
+                        width: `${Math.round((progress.current / Math.max(1, progress.total)) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={handleGenerate}
+                className="min-h-[48px] w-full rounded-lg bg-[#2563eb] px-5 text-sm font-bold text-white transition-colors hover:bg-[#1d4ed8]"
+              >
+                Generate Stiker
+              </button>
+            )}
+          </div>
 
-        {/* Sticker Pack Section */}
-        <PackDrawer
-          stickers={packStickers}
-          meta={packMeta}
-          onMetaChange={setPackMeta}
-          onRemoveSticker={handleRemoveFromPack}
-          onClearPack={handleClearPack}
-          onDownloadSingle={handleDownloadSticker}
-          onExportPack={handleExportPack}
-          isExportingPack={isExportingPack}
-          packError={packError}
-        />
+          {errorMsg && (
+            <p role="alert" className="mt-3 text-center text-xs font-medium text-red-500">
+              {errorMsg}
+            </p>
+          )}
+
+          {/* Result Area inside same card */}
+          {generated && (
+            <div className="mt-5 border-t border-[var(--border-hairline)] pt-4">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-emerald-500">Selesai!</span>
+                <span className="font-mono-num text-[var(--text-secondary)]">
+                  512x512 • {formatBytes(generated.sizeBytes)}
+                  {generated.durationMs ? ` • ${(generated.durationMs / 1000).toFixed(1)} dtk` : ''}
+                </span>
+              </div>
+
+              <div className="mt-4 flex flex-col items-center">
+                <div className="sticker-checkerboard relative h-[200px] w-[200px] overflow-hidden rounded-xl border border-[var(--border-hairline)]">
+                  {generated.kind === 'video' ? (
+                    <video
+                      ref={resultVideoRef}
+                      src={generated.previewUrl}
+                      width={200}
+                      height={200}
+                      autoPlay
+                      loop
+                      muted={resultMuted}
+                      playsInline
+                      aria-label="Hasil stiker video"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <img
+                      src={generated.previewUrl}
+                      alt="Hasil stiker WhatsApp"
+                      width={200}
+                      height={200}
+                      className="h-full w-full object-contain"
+                    />
+                  )}
+
+                  {generated.kind === 'image' && generated.audioPreviewUrl && (
+                    <audio
+                      ref={resultAudioRef}
+                      src={generated.audioPreviewUrl}
+                      onEnded={() => setResultMuted(true)}
+                      className="sr-only"
+                    />
+                  )}
+
+                  {hasAudioInResult && (
+                    <button
+                      type="button"
+                      onClick={handleToggleSpeaker}
+                      aria-label={resultMuted ? 'Aktifkan suara stiker' : 'Matikan suara stiker'}
+                      className="absolute top-2 left-2 inline-flex h-11 w-11 items-center justify-center rounded-full bg-slate-950/75 text-white hover:bg-slate-950"
+                    >
+                      {resultMuted ? (
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                          <path d="M11 5L6 9H2V15H6L11 19V5Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+                          <path d="M22 9L16 15M16 9L22 15" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                        </svg>
+                      ) : (
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                          <path d="M11 5L6 9H2V15H6L11 19V5Z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+                          <path d="M15.5 8.5C16.8 9.8 16.8 14.2 15.5 15.5M18.5 6C21 8.8 21 15.2 18.5 18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                        </svg>
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                {hasAudioInResult && (
+                  <p className="mt-2.5 text-xs text-[var(--text-secondary)]">
+                    Klik ikon speaker untuk suara on/off.
+                  </p>
+                )}
+
+                {/* Primary WA Action Button */}
+                <button
+                  type="button"
+                  disabled={bot.isSending}
+                  onClick={handlePrimarySendToWa}
+                  className="mt-4 inline-flex min-h-[48px] w-full max-w-[280px] items-center justify-center gap-2 rounded-full bg-[var(--accent-bg)] px-6 text-sm font-bold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path
+                      d="M21 11.5A8.5 8.5 0 0 1 8.8 19.1L3 21L4.9 15.2A8.5 8.5 0 1 1 21 11.5Z"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                  <span>
+                    {bot.isSending
+                      ? 'Mengirim...'
+                      : bot.isConnected
+                        ? isChannelTarget
+                          ? 'Kirim ke saluran WA'
+                          : 'Kirim ke WA Saya'
+                        : 'Tambahkan ke WA'}
+                  </span>
+                </button>
+
+                {!bot.isConnected && (
+                  <p className="mt-2 text-center text-xs text-[var(--text-secondary)]">
+                    Bot pengirim lokal sedang offline. Klik Tambahkan ke WA untuk opsi <span className="font-semibold">wa.me</span>, unduh, atau menyalakan <code className="font-mono-num">wa-bot</code>.
+                  </p>
+                )}
+
+                {bot.sendNotice && (
+                  <p role="status" className="mt-2.5 text-center text-xs font-medium text-emerald-500">
+                    {bot.sendNotice}
+                  </p>
+                )}
+
+                {bot.connectError && (
+                  <p role="alert" className="mt-2.5 text-center text-xs text-red-500">
+                    {bot.connectError}
+                  </p>
+                )}
+
+                {/* Compact Secondary Links */}
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadSticker(generated)}
+                    className="min-h-[44px] rounded-md border border-[var(--border-hairline)] px-3 text-xs font-semibold hover:bg-[var(--bg-subtle)]"
+                  >
+                    Unduh .{generated.fileExtension}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenWaMe(generated, myWaPhone)}
+                    className="min-h-[44px] rounded-md border border-[var(--border-hairline)] px-3 text-xs font-semibold hover:bg-[var(--bg-subtle)]"
+                  >
+                    wa.me
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleShareToWa(generated)}
+                    className="min-h-[44px] rounded-md border border-[var(--border-hairline)] px-3 text-xs font-semibold hover:bg-[var(--bg-subtle)]"
+                  >
+                    Bagikan (HP)
+                  </button>
+                  {generated.fileExtension === 'webp' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleAddToPack(generated);
+                        setSettingsSection('pack');
+                        setSettingsOpen(true);
+                      }}
+                      className="min-h-[44px] rounded-md border border-[var(--border-hairline)] px-3 text-xs font-semibold hover:bg-[var(--bg-subtle)]"
+                    >
+                      Paket ({packStickers.length})
+                    </button>
+                  )}
+                </div>
+
+                {shareNotice && (
+                  <p role="status" className="mt-2 text-center text-xs text-[var(--text-secondary)]">
+                    {shareNotice}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
       </main>
 
-      <footer className="mt-12 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] py-5">
-        <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 text-xs text-[var(--text-secondary)] sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <span>
-            StikerWA: Format standar WhatsApp 512x512 WebP (Statis maks 100 KB, Animasi maks 500 KB).
-          </span>
-          <span>Semua pemrosesan foto, video, dan audio berjalan lokal di browser Anda.</span>
-        </div>
+      <footer className="border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] py-4 text-center text-xs text-[var(--text-secondary)]">
+        StikerWA: Pemrosesan foto, video MP4, dan audio berjalan lokal di browser Anda.
       </footer>
+
+      <SettingsModal
+        open={settingsOpen}
+        initialSection={settingsSection}
+        hasMedia={Boolean(loadedMedia)}
+        mediaKind={loadedMedia?.kind ?? modeTab}
+        videoDuration={loadedMedia?.durationSec ?? 4}
+        config={config}
+        customAudioName={customAudioFile?.name ?? null}
+        onSelectCustomAudio={setCustomAudioFile}
+        onConfigChange={setConfig}
+        onResetConfig={() => {
+          setCustomAudioFile(null);
+          setConfig((prev) => ({
+            ...DEFAULT_EDIT_CONFIG,
+            trimStart: 0,
+            trimEnd:
+              loadedMedia?.kind === 'video'
+                ? Number(Math.min(loadedMedia.durationSec ?? 4, 6, WA_MAX_VIDEO_SECONDS).toFixed(1))
+                : prev.trimEnd,
+          }));
+        }}
+        generated={generated}
+        botUrl={bot.botUrl}
+        onBotUrlChange={bot.setBotUrl}
+        botToken={bot.botToken}
+        onBotTokenChange={bot.setBotToken}
+        targetRecipient={bot.targetRecipient}
+        onTargetRecipientChange={bot.setTargetRecipient}
+        sendMode={bot.sendMode}
+        onSendModeChange={bot.setSendMode}
+        botState={bot.botState}
+        isChecking={bot.isChecking}
+        isSending={bot.isSending}
+        isRequestingCode={bot.isRequestingCode}
+        pairingCode={bot.pairingCode}
+        connectError={bot.connectError}
+        sendNotice={bot.sendNotice}
+        onCheckStatus={() => void bot.checkStatus(false)}
+        onRequestPairingCode={(phone) => void bot.requestPairingCode(phone)}
+        onLogout={() => void bot.logout()}
+        onSendSticker={(sticker, phone, withAudio) =>
+          void bot.sendStickerToWa(sticker, phone, withAudio)
+        }
+        packStickers={packStickers}
+        packMeta={packMeta}
+        onPackMetaChange={setPackMeta}
+        onRemoveSticker={(id) => setPackStickers((prev) => prev.filter((s) => s.id !== id))}
+        onClearPack={() => {
+          setPackStickers([]);
+          setPackError(null);
+        }}
+        onDownloadSingle={handleDownloadSticker}
+        onExportPack={() => void handleExportPack()}
+        isExportingPack={isExportingPack}
+        packError={packError}
+        onClose={() => setSettingsOpen(false)}
+      />
 
       <AddToWaModal
         open={addToWaOpen}
