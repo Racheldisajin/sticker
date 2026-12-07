@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { encodeMonoWav } from '../audioExtractor';
+import { blobToBase64, encodeMonoWav } from '../audioExtractor';
 
 describe('audioExtractor', () => {
   it('encodes mono PCM samples into a valid RIFF WAVE header', () => {
@@ -16,5 +16,13 @@ describe('audioExtractor', () => {
     expect(view.getUint32(24, true)).toBe(24000); // sampleRate
     expect(view.getUint16(22, true)).toBe(1); // mono
     expect(view.getUint16(34, true)).toBe(16); // 16-bit
+  });
+
+  it('converts Blob with comma-containing codecs MIME cleanly to exact base64', async () => {
+    const ebmlBytes = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81]);
+    const blob = new Blob([ebmlBytes], { type: 'video/webm;codecs=vp8,opus' });
+    const b64 = await blobToBase64(blob);
+    const decoded = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    expect(Array.from(decoded)).toEqual(Array.from(ebmlBytes));
   });
 });

@@ -40,6 +40,14 @@ function tmpFile(ext) {
   return path.join(os.tmpdir(), `stikerwa-${Date.now()}-${Math.random().toString(16).slice(2)}.${ext}`);
 }
 
+function decodeBase64Payload(raw) {
+  const str = String(raw || '');
+  const marker = ';base64,';
+  const idx = str.indexOf(marker);
+  const clean = idx >= 0 ? str.slice(idx + marker.length) : str;
+  return Buffer.from(clean, 'base64');
+}
+
 function detectVideoExtension(buf, mimeHint = '') {
   if (buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
     return 'webm';
@@ -578,7 +586,7 @@ app.post('/api/send-sticker', async (req, res) => {
           error: 'FFmpeg tidak tersedia di server bot untuk membuat stiker video.',
         });
       }
-      const videoBuffer = Buffer.from(videoBase64, 'base64');
+      const videoBuffer = decodeBase64Payload(videoBase64);
       const inExt = detectVideoExtension(videoBuffer, videoMime);
       const maxDur = Math.min(30, Math.max(2, Number(seconds) || 10));
 
@@ -589,7 +597,7 @@ app.post('/api/send-sticker', async (req, res) => {
       );
       let audioResult = await extractOpusAudio(videoBuffer, inExt, durationSec);
       if (!audioResult && audioBase64 && typeof audioBase64 === 'string') {
-        const wavBuffer = Buffer.from(audioBase64, 'base64');
+        const wavBuffer = decodeBase64Payload(audioBase64);
         audioResult = await extractOpusAudio(wavBuffer, 'wav', durationSec);
       }
 
@@ -606,12 +614,12 @@ app.post('/api/send-sticker', async (req, res) => {
     }
 
     // Path 2: Photo WebP (with optional custom WAV audio -> Sound Sticker)
-    let webpBuffer = Buffer.from(stickerBase64, 'base64');
+    let webpBuffer = decodeBase64Payload(stickerBase64);
     let audioResult = null;
     let isAnimated = false;
 
     if (audioBase64 && typeof audioBase64 === 'string' && ffmpegAvailable) {
-      const wavBuffer = Buffer.from(audioBase64, 'base64');
+      const wavBuffer = decodeBase64Payload(audioBase64);
       audioResult = await extractOpusAudio(wavBuffer, 'wav', 30);
       if (audioResult) {
         webpBuffer = await wrapStaticWebpAsAnimated(webpBuffer, audioResult.seconds);
