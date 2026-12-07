@@ -10,8 +10,10 @@ export interface BotStatusResponse {
     name?: string;
   } | null;
   ffmpegAvailable?: boolean;
+  botBuild?: number;
 }
 
+const EXPECTED_BOT_BUILD = 3;
 const DEFAULT_BOT_URL = 'http://localhost:3001';
 export const DEFAULT_CHANNEL_URL = 'https://whatsapp.com/channel/0029VbEV6PaDJ6H1FkyJs92t';
 
@@ -238,6 +240,7 @@ export function useWhatsappBot() {
           error?: string;
           toJid?: string;
           audioSent?: boolean;
+          botBuild?: number;
           note?: string;
         };
 
@@ -245,12 +248,17 @@ export function useWhatsappBot() {
           throw new Error(data.error || `Gagal mengirim stiker (HTTP ${res.status}).`);
         }
 
+        const isOutdatedBot = (data.botBuild ?? botState?.botBuild ?? 0) < EXPECTED_BOT_BUILD;
+        const staleHint = isOutdatedBot
+          ? ' Server wa-bot masih versi lama, restart terminal wa-bot (Ctrl+C lalu npm start) agar audio stiker aktif.'
+          : '';
+
         setSendNotice(
           data.note
-            ? `${data.note} Buka chat WA Anda lalu ketuk stiker > Tambah ke Favorit.`
+            ? `${data.note}${staleHint} Ketuk stiker di WhatsApp untuk memutar suara dan Tambah ke Favorit.`
             : `Terkirim ke ${data.toJid || 'akun WA Anda'}${
                 data.audioSent ? ' beserta suara' : ''
-              }. Buka chat WA Anda lalu tekan stiker > Tambah ke Favorit.`,
+              }.${staleHint} Ketuk stiker di WhatsApp untuk memutar suara dan Tambah ke Favorit.`,
         );
         return true;
       } catch (err) {
@@ -260,7 +268,7 @@ export function useWhatsappBot() {
         setIsSending(false);
       }
     },
-    [normalizedUrl, buildHeaders, sendMode],
+    [normalizedUrl, buildHeaders, sendMode, botState?.botBuild],
   );
 
   return {

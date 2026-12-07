@@ -24,6 +24,7 @@ try {
 
 const PORT = Number(process.env.PORT || 3001);
 const BOT_API_TOKEN = (process.env.BOT_API_TOKEN || '').trim();
+const BOT_BUILD = 3;
 const SESSION_DIR = path.join(__dirname, 'zapo_session');
 const DB_PATH = path.join(SESSION_DIR, 'zapo.sqlite');
 const MIME_AUDIO_STIKER = 'audio/ogg; codecs=opus';
@@ -159,9 +160,46 @@ async function getAnimatedWebpInfo(webpBuffer) {
   }
 }
 
+const VP8X_FLAG_EXIF = 0x08;
+
+function parseWebpChunks(buf) {
+  if (!buf || buf.length < 12) return null;
+  if (buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WEBP') {
+    return null;
+  }
+  const chunks = [];
+  let offset = 12;
+  while (offset + 8 <= buf.length) {
+    const tag = buf.toString('ascii', offset, offset + 4);
+    const size = buf.readUInt32LE(offset + 4);
+    const end = offset + 8 + size + (size % 2);
+    if (end > buf.length) return null;
+    chunks.push({ tag, data: buf.subarray(offset + 8, offset + 8 + size) });
+    offset = end;
+  }
+  return chunks.length ? chunks : null;
+}
+
+function buildWebpFromChunks(chunks) {
+  const parts = [];
+  for (const { tag, data } of chunks) {
+    const hdr = Buffer.alloc(8);
+    hdr.write(tag, 0, 'ascii');
+    hdr.writeUInt32LE(data.length, 4);
+    parts.push(hdr, data);
+    if (data.length % 2 !== 0) parts.push(Buffer.alloc(1));
+  }
+  const body = Buffer.concat(parts);
+  const riff = Buffer.alloc(12);
+  riff.write('RIFF', 0, 'ascii');
+  riff.writeUInt32LE(4 + body.length, 4);
+  riff.write('WEBP', 8, 'ascii');
+  return Buffer.concat([riff, body]);
+}
+
 /**
- * Attaches official WhatsApp sticker pack EXIF metadata so clients recognize
- * both static and animated Sound Stickers cleanly.
+ * Attaches official WhatsApp sticker pack EXIF metadata by inserting an EXIF
+ * RIFF chunk directly (preserving FFmpeg's VP8X alpha/anim flags untouched, just like Resbot).
  */
 async function attachStickerExif(
   webpBuffer,
@@ -169,8 +207,6 @@ async function attachStickerExif(
   author = 'StikerWA',
 ) {
   try {
-    const img = new webp.Image();
-    await img.load(webpBuffer);
     const metadata = {
       'sticker-pack-id': 'com.stikerwa.pack',
       'sticker-pack-name': packName,
@@ -183,7 +219,22 @@ async function attachStickerExif(
       0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00,
     ]);
     exifHeader.writeUInt32LE(jsonBytes.length, 14);
-    img.exif = Buffer.concat([exifHeader, jsonBytes]);
+    const exifBytes = Buffer.concat([exifHeader, jsonBytes]);
+
+    const chunks = parseWebpChunks(webpBuffer);
+    const vp8x = chunks?.find((c) => c.tag === 'VP8X');
+    if (chunks && vp8x && vp8x.data.length >= 1) {
+      const nextChunks = chunks.filter((c) => c.tag !== 'EXIF');
+      const nextFlags = Buffer.from(vp8x.data);
+      nextFlags[0] |= VP8X_FLAG_EXIF;
+      vp8x.data = nextFlags;
+      nextChunks.push({ tag: 'EXIF', data: exifBytes });
+      return buildWebpFromChunks(nextChunks);
+    }
+
+    const img = new webp.Image();
+    await img.load(webpBuffer);
+    img.exif = exifBytes;
     const out = await img.save(null);
     return Buffer.isBuffer(out) ? out : Buffer.from(out);
   } catch {
@@ -697,6 +748,7 @@ app.get('/api/status', (_req, res) => {
     qrDataUrl: currentQrDataUrl,
     user: connectedUser,
     ffmpegAvailable,
+    botBuild: BOT_BUILD,
   });
 });
 
@@ -904,15 +956,16 @@ app.post('/api/send-sticker', async (req, res) => {
 
       const { audioSent } = await sendSoundSticker(target, webpBuffer, true, audioResult);
       console.log(
-        `[SEND] mode=sound-sticker target=${target.jid} channel=${target.isChannel} orig=${Boolean(isOriginalSource)} webp=${webpBuffer.length}B dur=${durationSec.toFixed(2)}s audio=${audioSent ? `${audioResult.durationSec.toFixed(2)}s` : 'none'}`,
+        `[SEND] build=${BOT_BUILD} mode=sound-sticker target=${target.jid} channel=${target.isChannel} orig=${Boolean(isOriginalSource)} webp=${webpBuffer.length}B dur=${durationSec.toFixed(2)}s audio=${audioSent ? `${audioResult.durationSec.toFixed(2)}s(sec=${audioResult.seconds})` : 'none'}`,
       );
       const destText = target.isChannel ? `saluran "${target.label}"` : 'chat WA Anda';
       return res.json({
         success: true,
         toJid: target.jid,
         audioSent,
+        botBuild: BOT_BUILD,
         note: audioSent
-          ? `Sound Sticker (stiker animasi bersuara) dikirim ke ${destText}.`
+          ? `Sound Sticker (${Math.round(webpBuffer.length / 1024)} KB, suara ${audioResult.durationSec.toFixed(1)} dtk) dikirim ke ${destText}.`
           : `Stiker animasi dikirim ke ${destText} (video tanpa trek audio).`,
       });
     }
@@ -935,13 +988,17 @@ app.post('/api/send-sticker', async (req, res) => {
     }
 
     const { audioSent } = await sendSoundSticker(target, webpBuffer, isAnimated, audioResult);
+    console.log(
+      `[SEND] build=${BOT_BUILD} mode=photo-sound-sticker target=${target.jid} channel=${target.isChannel} webp=${webpBuffer.length}B audio=${audioSent ? `${audioResult.durationSec.toFixed(2)}s` : 'none'}`,
+    );
     const destText = target.isChannel ? `saluran "${target.label}"` : 'chat WA Anda';
     return res.json({
       success: true,
       toJid: target.jid,
       audioSent,
+      botBuild: BOT_BUILD,
       note: audioSent
-        ? `Sound Sticker (stiker bersuara) dikirim ke ${destText}.`
+        ? `Sound Sticker (${Math.round(webpBuffer.length / 1024)} KB, suara ${audioResult.durationSec.toFixed(1)} dtk) dikirim ke ${destText}.`
         : `Stiker dikirim ke ${destText}.`,
     });
   } catch (err) {
