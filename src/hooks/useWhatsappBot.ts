@@ -1,0 +1,230 @@
+import { useCallback, useEffect, useState } from 'react';
+import { blobToBase64 } from '../lib/audioExtractor';
+import { GeneratedSticker } from '../types/sticker';
+
+export interface BotStatusResponse {
+  status: 'connecting' | 'qr' | 'connected' | 'disconnected';
+  qrDataUrl?: string | null;
+  user?: {
+    id?: string;
+    name?: string;
+  } | null;
+  ffmpegAvailable?: boolean;
+}
+
+const DEFAULT_BOT_URL = 'http://localhost:3001';
+
+export function useWhatsappBot() {
+  const [botUrl, setBotUrl] = useState<string>(() => {
+    if (typeof window === 'undefined') return DEFAULT_BOT_URL;
+    return window.localStorage.getItem('stikerwa_bot_url') || DEFAULT_BOT_URL;
+  });
+  const [botToken, setBotToken] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    return window.localStorage.getItem('stikerwa_bot_token') || '';
+  });
+
+  const [botState, setBotState] = useState<BotStatusResponse | null>(null);
+  const [isChecking, setIsChecking] = useState(false);
+  const [isSending, setIsSending] = useState(false);
+  const [isRequestingCode, setIsRequestingCode] = useState(false);
+  const [pairingCode, setPairingCode] = useState<string | null>(null);
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [sendNotice, setSendNotice] = useState<string | null>(null);
+
+  const normalizedUrl = botUrl.trim().replace(/\/+$/, '');
+
+  useEffect(() => {
+    window.localStorage.setItem('stikerwa_bot_url', botUrl);
+  }, [botUrl]);
+
+  useEffect(() => {
+    window.localStorage.setItem('stikerwa_bot_token', botToken);
+  }, [botToken]);
+
+  const buildHeaders = useCallback((): Record<string, string> => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (botToken.trim()) {
+      headers['x-bot-token'] = botToken.trim();
+    }
+    return headers;
+  }, [botToken]);
+
+  const checkStatus = useCallback(
+    async (silent = false) => {
+      if (!normalizedUrl) {
+        if (!silent) setConnectError('Masukkan URL server bot WA terlebih dahulu.');
+        return null;
+      }
+      if (!silent) {
+        setIsChecking(true);
+        setConnectError(null);
+      }
+      try {
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), silent ? 2000 : 8000);
+        const res = await fetch(`${normalizedUrl}/api/status`, {
+          headers: buildHeaders(),
+          signal: controller.signal,
+        });
+        window.clearTimeout(timer);
+
+        if (!res.ok) {
+          const text = await res.text();
+          throw new Error(text || `Server bot merespons HTTP ${res.status}.`);
+        }
+        const data = (await res.json()) as BotStatusResponse;
+        setBotState(data);
+        setConnectError(null);
+        if (data.status === 'connected') {
+          setPairingCode(null);
+        }
+        return data;
+      } catch (err) {
+        setBotState(null);
+        if (!silent) {
+          setConnectError(
+            err instanceof Error
+              ? `Tidak dapat terhubung ke ${normalizedUrl} (${err.message}). Pastikan server wa-bot sudah dijalankan.`
+              : 'Gagal menghubungi server bot WA.',
+          );
+        }
+        return null;
+      } finally {
+        if (!silent) setIsChecking(false);
+      }
+    },
+    [normalizedUrl, buildHeaders],
+  );
+
+  // Silent initial probe on page load so connected users get 1-click "Tambahkan ke WA"
+  useEffect(() => {
+    void checkStatus(true);
+  }, [checkStatus]);
+
+  // Auto-poll while waiting for QR scan or pairing code confirmation
+  useEffect(() => {
+    if (!botState || (botState.status !== 'qr' && botState.status !== 'connecting')) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void checkStatus(true);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [botState, checkStatus]);
+
+  const requestPairingCode = useCallback(
+    async (phone: string) => {
+      setIsRequestingCode(true);
+      setConnectError(null);
+      setPairingCode(null);
+      try {
+        const res = await fetch(`${normalizedUrl}/api/pairing-code`, {
+          method: 'POST',
+          headers: buildHeaders(),
+          body: JSON.stringify({ phone }),
+        });
+        const data = (await res.json()) as { success?: boolean; code?: string; error?: string };
+        if (!res.ok || !data.success || !data.code) {
+          throw new Error(data.error || `Gagal meminta kode tautan (HTTP ${res.status}).`);
+        }
+        setPairingCode(data.code);
+      } catch (err) {
+        setConnectError(err instanceof Error ? err.message : 'Gagal meminta kode tautan WA.');
+      } finally {
+        setIsRequestingCode(false);
+      }
+    },
+    [normalizedUrl, buildHeaders],
+  );
+
+  const logout = useCallback(async () => {
+    setConnectError(null);
+    setSendNotice(null);
+    setPairingCode(null);
+    try {
+      const res = await fetch(`${normalizedUrl}/api/logout`, {
+        method: 'POST',
+        headers: buildHeaders(),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await checkStatus(false);
+    } catch (err) {
+      setConnectError(err instanceof Error ? err.message : 'Gagal memutus sesi WhatsApp.');
+    }
+  }, [normalizedUrl, buildHeaders, checkStatus]);
+
+  const sendStickerToWa = useCallback(
+    async (sticker: GeneratedSticker, targetPhone = 'self', sendAudioToo = true) => {
+      setIsSending(true);
+      setConnectError(null);
+      setSendNotice(null);
+      try {
+        const isVideoFile = sticker.fileExtension !== 'webp';
+        const stickerBase64 = isVideoFile ? null : await blobToBase64(sticker.blob);
+        const videoBase64 = isVideoFile ? await blobToBase64(sticker.blob) : null;
+        const audioBase64 =
+          !isVideoFile && sendAudioToo && sticker.audioBlob
+            ? await blobToBase64(sticker.audioBlob)
+            : null;
+
+        const res = await fetch(`${normalizedUrl}/api/send-sticker`, {
+          method: 'POST',
+          headers: buildHeaders(),
+          body: JSON.stringify({
+            to: targetPhone.trim() || 'self',
+            stickerBase64,
+            videoBase64,
+            videoMime: isVideoFile ? sticker.mimeType : undefined,
+            audioBase64,
+          }),
+        });
+
+        const data = (await res.json()) as {
+          success?: boolean;
+          error?: string;
+          toJid?: string;
+          audioSent?: boolean;
+          note?: string;
+        };
+
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || `Gagal mengirim stiker (HTTP ${res.status}).`);
+        }
+
+        setSendNotice(
+          `Terkirim ke ${data.toJid || 'akun WA Anda'}${
+            data.audioSent ? ' beserta klip suara' : ''
+          }. Buka chat WA Anda lalu tekan stiker > Tambah ke Favorit.`,
+        );
+        return true;
+      } catch (err) {
+        setConnectError(err instanceof Error ? err.message : 'Gagal mengirim stiker ke WhatsApp.');
+        return false;
+      } finally {
+        setIsSending(false);
+      }
+    },
+    [normalizedUrl, buildHeaders],
+  );
+
+  return {
+    botUrl,
+    setBotUrl,
+    botToken,
+    setBotToken,
+    botState,
+    isConnected: botState?.status === 'connected',
+    isChecking,
+    isSending,
+    isRequestingCode,
+    pairingCode,
+    connectError,
+    sendNotice,
+    clearSendNotice: () => setSendNotice(null),
+    checkStatus,
+    requestPairingCode,
+    logout,
+    sendStickerToWa,
+  };
+}

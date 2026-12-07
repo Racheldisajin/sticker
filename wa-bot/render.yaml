@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: stikerwa-bot
+    runtime: docker
+    plan: starter
+    envVars:
+      - key: PORT
+        value: 3001
+      - key: BOT_API_TOKEN
+        generateValue: true

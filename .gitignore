@@ -1,0 +1,9 @@
+node_modules
+dist
+.vercel
+.env
+.env.local
+*.local
+wa-bot/node_modules
+wa-bot/auth_info
+auth_info
