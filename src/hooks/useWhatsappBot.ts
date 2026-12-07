@@ -19,6 +19,20 @@ const EXPECTED_BOT_BUILD = 4;
 const DEFAULT_BOT_URL = 'http://localhost:3001';
 export const DEFAULT_CHANNEL_URL = 'https://whatsapp.com/channel/0029VbEV6PaDJ6H1FkyJs92t';
 
+async function parseBotJson<T>(res: Response, endpointLabel: string): Promise<T> {
+  const rawText = await res.text();
+  try {
+    return JSON.parse(rawText) as T;
+  } catch {
+    if (res.status === 404 || rawText.trimStart().startsWith('<')) {
+      throw new Error(
+        `Endpoint ${endpointLabel} belum aktif di server wa-bot yang berjalan (HTTP ${res.status}). Hentikan terminal wa-bot (Ctrl+C) lalu jalankan ulang: cd wa-bot; npm start`,
+      );
+    }
+    throw new Error(`Respons server wa-bot tidak valid (HTTP ${res.status}).`);
+  }
+}
+
 export function useWhatsappBot() {
   const [botUrl, setBotUrl] = useState<string>(() => {
     if (typeof window === 'undefined') return DEFAULT_BOT_URL;
@@ -96,7 +110,7 @@ export function useWhatsappBot() {
           const text = await res.text();
           throw new Error(text || `Server bot merespons HTTP ${res.status}.`);
         }
-        const data = (await res.json()) as BotStatusResponse;
+        const data = await parseBotJson<BotStatusResponse>(res, '/api/status');
         setBotState(data);
         setConnectError(null);
         if (data.status === 'connected') {
@@ -147,7 +161,10 @@ export function useWhatsappBot() {
           headers: buildHeaders(),
           body: JSON.stringify({ phone }),
         });
-        const data = (await res.json()) as { success?: boolean; code?: string; error?: string };
+        const data = await parseBotJson<{ success?: boolean; code?: string; error?: string }>(
+          res,
+          '/api/pairing-code',
+        );
         if (!res.ok || !data.success || !data.code) {
           throw new Error(data.error || `Gagal meminta kode tautan (HTTP ${res.status}).`);
         }
@@ -237,14 +254,14 @@ export function useWhatsappBot() {
           }),
         });
 
-        const data = (await res.json()) as {
+        const data = await parseBotJson<{
           success?: boolean;
           error?: string;
           toJid?: string;
           audioSent?: boolean;
           botBuild?: number;
           note?: string;
-        };
+        }>(res, '/api/send-sticker');
 
         if (!res.ok || !data.success) {
           throw new Error(data.error || `Gagal mengirim stiker (HTTP ${res.status}).`);
@@ -314,20 +331,15 @@ export function useWhatsappBot() {
           }),
         });
 
-        const data = (await res.json()) as {
+        const data = await parseBotJson<{
           success?: boolean;
           error?: string;
           packCount?: number;
           botBuild?: number;
           note?: string;
-        };
+        }>(res, '/api/send-sticker-pack');
 
         if (!res.ok || !data.success) {
-          if (res.status === 404) {
-            throw new Error(
-              'Endpoint kirim paket belum aktif. Restart terminal wa-bot (Ctrl+C lalu npm start).',
-            );
-          }
           throw new Error(data.error || `Gagal mengirim paket stiker (HTTP ${res.status}).`);
         }
 

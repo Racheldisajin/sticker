@@ -875,6 +875,12 @@ export function App() {
             </p>
           )}
 
+          {!generated && bot.connectError && (
+            <p role="alert" className="mt-3 text-center text-xs font-medium text-red-500">
+              {bot.connectError}
+            </p>
+          )}
+
           {/* Result Area inside same card */}
           {generated && (
             <div className="mt-5 border-t border-[var(--border-hairline)] pt-4">
