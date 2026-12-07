@@ -280,17 +280,6 @@ export function WhatsappConnectCard({
             <div className="mt-1.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
               <button
                 type="button"
-                onClick={() => onSendModeChange('video-square')}
-                className={`min-h-[44px] rounded-md border px-3 text-left text-xs font-semibold ${
-                  sendMode === 'video-square'
-                    ? 'border-[var(--accent-bg)] bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
-                    : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
-                }`}
-              >
-                Video Kotak 1:1 Bersuara (MP4)
-              </button>
-              <button
-                type="button"
                 onClick={() => onSendModeChange('sound-sticker')}
                 className={`min-h-[44px] rounded-md border px-3 text-left text-xs font-semibold ${
                   sendMode === 'sound-sticker'
@@ -300,9 +289,20 @@ export function WhatsappConnectCard({
               >
                 Stiker Suara (WebP .sa)
               </button>
+              <button
+                type="button"
+                onClick={() => onSendModeChange('video-square')}
+                className={`min-h-[44px] rounded-md border px-3 text-left text-xs font-semibold ${
+                  sendMode === 'video-square'
+                    ? 'border-[var(--accent-bg)] bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                    : 'border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                }`}
+              >
+                Video Kotak 1:1 Bersuara (MP4)
+              </button>
             </div>
             <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
-              Video Kotak 1:1 Bersuara (MP4) pasti berbunyi di Saluran maupun Chat WA; Stiker Suara (WebP .sa) hanya berbunyi pada akun WA yang sudah mendapat fitur Sound Sticker.
+              Stiker Suara (WebP .sa) mengirim stiker animasi bersuara seperti fitur Sound Sticker WA (tombol speaker di pojok stiker). Jika di saluran WA suara stiker belum muncul pada versi WA Anda, gunakan Video Kotak 1:1 (MP4) atau coba kirim ke Chat Pribadi.
             </p>
           </div>
 

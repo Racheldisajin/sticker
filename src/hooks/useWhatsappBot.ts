@@ -30,9 +30,9 @@ export function useWhatsappBot() {
     return saved !== null ? saved : DEFAULT_CHANNEL_URL;
   });
   const [sendMode, setSendMode] = useState<WaSendMode>(() => {
-    if (typeof window === 'undefined') return 'video-square';
+    if (typeof window === 'undefined') return 'sound-sticker';
     const saved = window.localStorage.getItem('stikerwa_send_mode');
-    return saved === 'sound-sticker' ? 'sound-sticker' : 'video-square';
+    return saved === 'video-square' ? 'video-square' : 'sound-sticker';
   });
 
   const [botState, setBotState] = useState<BotStatusResponse | null>(null);
@@ -189,7 +189,7 @@ export function useWhatsappBot() {
           sendAudioToo &&
           !audioBase64 &&
           sticker.sourceMediaFile &&
-          sticker.sourceMediaFile.size <= 10 * 1024 * 1024
+          sticker.sourceMediaFile.size <= 25 * 1024 * 1024
             ? await blobToBase64(sticker.sourceMediaFile)
             : null;
 

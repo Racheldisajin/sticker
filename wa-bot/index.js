@@ -590,7 +590,7 @@ async function sendSoundSticker(target, webpBuffer, isAnimated, audioResult) {
 
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: '15mb' }));
+app.use(express.json({ limit: '50mb' }));
 
 app.use((req, res, next) => {
   if (!BOT_API_TOKEN) return next();
@@ -768,6 +768,9 @@ app.post('/api/send-sticker', async (req, res) => {
       }
 
       const { audioSent } = await sendSoundSticker(target, webpBuffer, true, audioResult);
+      console.log(
+        `[SEND] mode=sound-sticker target=${target.jid} channel=${target.isChannel} webp=${webpBuffer.length}B audio=${audioSent ? `${audioResult.seconds}s` : 'none'}`,
+      );
       const destText = target.isChannel ? `saluran "${target.label}"` : 'chat WA Anda';
       return res.json({
         success: true,

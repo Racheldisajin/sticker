@@ -354,17 +354,6 @@ export function AddToWaModal({
                   <div className="mt-1.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <button
                       type="button"
-                      onClick={() => onSendModeChange('video-square')}
-                      className={`min-h-[44px] rounded-md border px-3 text-xs font-semibold ${
-                        sendMode === 'video-square'
-                          ? 'border-[var(--accent-bg)] bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
-                          : 'border-[var(--border-hairline)] bg-[var(--bg-surface)]'
-                      }`}
-                    >
-                      Video Kotak 1:1 (MP4 Bersuara)
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => onSendModeChange('sound-sticker')}
                       className={`min-h-[44px] rounded-md border px-3 text-xs font-semibold ${
                         sendMode === 'sound-sticker'
@@ -373,6 +362,17 @@ export function AddToWaModal({
                       }`}
                     >
                       Stiker Suara (WebP .sa)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSendModeChange('video-square')}
+                      className={`min-h-[44px] rounded-md border px-3 text-xs font-semibold ${
+                        sendMode === 'video-square'
+                          ? 'border-[var(--accent-bg)] bg-[var(--accent-soft)] text-[var(--accent-soft-fg)]'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-surface)]'
+                      }`}
+                    >
+                      Video Kotak 1:1 (MP4 Bersuara)
                     </button>
                   </div>
                 </div>
