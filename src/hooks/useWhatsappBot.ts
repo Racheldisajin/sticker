@@ -15,7 +15,7 @@ export interface BotStatusResponse {
   botBuild?: number;
 }
 
-const EXPECTED_BOT_BUILD = 5;
+const EXPECTED_BOT_BUILD = 6;
 const DEFAULT_BOT_URL = 'http://localhost:3001';
 export const DEFAULT_CHANNEL_URL = 'https://whatsapp.com/channel/0029VbEV6PaDJ6H1FkyJs92t';
 

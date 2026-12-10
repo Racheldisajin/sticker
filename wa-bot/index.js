@@ -11,6 +11,14 @@ const webpmux = require('node-webpmux');
 const pino = require('pino');
 const QRCode = require('qrcode');
 const { createStore, fetchLatestWaWebVersion, WaClient } = require('zapo-js');
+const { NEWSLETTER_MEDIA_UPLOAD_PATHS, parseMediaConnResponse } = require('zapo-js/media');
+const {
+  WA_DEFAULTS,
+  WA_IQ_TYPES,
+  WA_NODE_TAGS,
+  WA_XMLNS,
+} = require('zapo-js/protocol');
+const { buildIqNode } = require('zapo-js/transport');
 const { createSqliteStore } = require('@zapo-js/store-sqlite');
 
 const execFileAsync = promisify(execFile);
@@ -26,7 +34,7 @@ try {
 const PORT = Number(process.env.PORT || 3001);
 const BOT_API_TOKEN = (process.env.BOT_API_TOKEN || '').trim();
 const DEFAULT_BOT_PHONE = (process.env.BOT_PHONE || '085892753621').trim();
-const BOT_BUILD = 5;
+const BOT_BUILD = 6;
 const SESSION_DIR = path.join(__dirname, 'zapo_session');
 const DB_PATH = path.join(SESSION_DIR, 'zapo.sqlite');
 const MIME_AUDIO_STIKER = 'audio/ogg; codecs=opus';
@@ -53,6 +61,7 @@ let shouldResetSession = SHOULD_RESET_ON_BOOT;
 let connectedUser = null;
 let ffmpegAvailable = false;
 let cachedWaVersion = null;
+let cachedMediaConn = null;
 
 function tmpFile(ext) {
   return path.join(os.tmpdir(), `stikerwa-${Date.now()}-${Math.random().toString(16).slice(2)}.${ext}`);
@@ -696,6 +705,7 @@ async function startWhatsApp() {
     connectionStatus = 'disconnected';
     connectedUser = null;
     currentQrDataUrl = null;
+    cachedMediaConn = null;
 
     if (event.isLogout) {
       console.log('Sesi WhatsApp logout. Membersihkan sesi dan menyiapkan QR baru...');
@@ -712,8 +722,90 @@ async function startWhatsApp() {
   });
 }
 
+async function getPlaintextMediaConn() {
+  if (cachedMediaConn && Date.now() + 30000 < cachedMediaConn.expiresAtMs) {
+    return cachedMediaConn;
+  }
+  const iq = buildIqNode(WA_IQ_TYPES.SET, WA_DEFAULTS.HOST_DOMAIN, WA_XMLNS.MEDIA, [
+    { tag: WA_NODE_TAGS.MEDIA_CONN, attrs: {} },
+  ]);
+  const resp = await client.lowlevel.query(iq);
+  cachedMediaConn = parseMediaConnResponse(resp, Date.now());
+  return cachedMediaConn;
+}
+
+async function uploadNewsletterAudioPlaintext(oggBuffer, mimetype) {
+  const bytes = oggBuffer instanceof Uint8Array ? oggBuffer : new Uint8Array(oggBuffer);
+  const fileSha256 = crypto.createHash('sha256').update(bytes).digest();
+  const hashToken = fileSha256.toString('base64url');
+  const mediaId = crypto.randomInt(0, 281474976710655).toString(10);
+
+  const mediaConn = await getPlaintextMediaConn();
+  const host =
+    mediaConn.hosts.find((h) => !h.isFallback)?.hostname ?? mediaConn.hosts[0].hostname;
+  const uploadPath = NEWSLETTER_MEDIA_UPLOAD_PATHS.audio;
+  const uploadUrl = `https://${host}${uploadPath}/${hashToken}?auth=${encodeURIComponent(
+    mediaConn.auth,
+  )}&token=${encodeURIComponent(hashToken)}&media_id=${mediaId}`;
+
+  const res = await client.mediaTransfer.uploadStream({
+    url: uploadUrl,
+    method: 'POST',
+    body: bytes,
+    contentLength: bytes.byteLength,
+    contentType: mimetype,
+  });
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(`Upload audio saluran WA gagal (HTTP ${res.status}).`);
+  }
+  const resBytes = await client.mediaTransfer.readResponseBytes(res);
+  const parsed = JSON.parse(Buffer.from(resBytes).toString('utf8'));
+  if (!parsed?.url || !parsed?.direct_path) {
+    throw new Error('Respons upload audio saluran WA tidak valid.');
+  }
+
+  return {
+    url: parsed.url,
+    directPath: parsed.direct_path,
+    fileSha256,
+    fileLength: bytes.byteLength,
+  };
+}
+
 async function sendSoundSticker(target, webpBuffer, isAnimated, audioResult) {
   const { width, height } = await getAnimatedWebpInfo(webpBuffer);
+
+  if (target.isChannel) {
+    // Channels (Newsletters) use plaintext CDN media without E2EE mediaKey/encSha256
+    let channelAudioMessage;
+    if (audioResult?.oggBuffer) {
+      const nlAudio = await uploadNewsletterAudioPlaintext(
+        audioResult.oggBuffer,
+        MIME_AUDIO_STIKER,
+      );
+      channelAudioMessage = {
+        url: nlAudio.url,
+        directPath: nlAudio.directPath,
+        fileSha256: nlAudio.fileSha256,
+        fileLength: nlAudio.fileLength,
+        mimetype: MIME_AUDIO_STIKER,
+        seconds: audioResult.seconds,
+        ptt: false,
+      };
+    }
+
+    await client.newsletter.send(target.jid, {
+      type: 'sticker',
+      media: webpBuffer,
+      mimetype: 'image/webp',
+      width,
+      height,
+      isAnimated: Boolean(channelAudioMessage || isAnimated),
+      ...(channelAudioMessage ? { audioMessage: channelAudioMessage } : {}),
+    });
+    return { audioSent: Boolean(channelAudioMessage) };
+  }
+
   let audioMessage;
   if (audioResult?.oggBuffer) {
     const upAudio = await client.message.upload(audioResult.oggBuffer, {
@@ -727,19 +819,6 @@ async function sendSoundSticker(target, webpBuffer, isAnimated, audioResult) {
       ptt: false,
       ...(upAudio.streamingSidecar ? { streamingSidecar: upAudio.streamingSidecar } : {}),
     };
-  }
-
-  if (target.isChannel) {
-    await client.newsletter.send(target.jid, {
-      type: 'sticker',
-      media: webpBuffer,
-      mimetype: 'image/webp',
-      width,
-      height,
-      isAnimated: Boolean(isAnimated),
-      ...(audioMessage ? { audioMessage } : {}),
-    });
-    return { audioSent: Boolean(audioMessage) };
   }
 
   if (audioMessage) {
