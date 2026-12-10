@@ -467,6 +467,7 @@ export async function convertLineItemToSticker(
     fileExtension: 'webp',
     width: WA_STICKER_SIZE,
     height: WA_STICKER_SIZE,
+    durationMs: audioDurationMs,
     qualityUsed,
     audioBlob,
     audioPreviewUrl,

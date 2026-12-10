@@ -194,78 +194,94 @@ export function useWhatsappBot() {
     }
   }, [normalizedUrl, buildHeaders, checkStatus]);
 
+  const postStickerRequest = useCallback(
+    async (
+      sticker: GeneratedSticker,
+      targetPhone: string,
+      sendAudioToo: boolean,
+      modeOverride?: WaSendMode,
+      signal?: AbortSignal,
+    ) => {
+      const isVideoFile = sticker.fileExtension !== 'webp';
+      const canUseOriginalSource =
+        isVideoFile &&
+        !sticker.hasCanvasEdits &&
+        Boolean(sticker.sourceMediaFile) &&
+        (sticker.sourceMediaFile?.size ?? 0) <= 25 * 1024 * 1024;
+
+      const stickerBase64 = isVideoFile ? null : await blobToBase64(sticker.blob);
+      const videoBase64 = isVideoFile
+        ? await blobToBase64(canUseOriginalSource ? sticker.sourceMediaFile! : sticker.blob)
+        : null;
+      const videoMime = isVideoFile
+        ? canUseOriginalSource
+          ? sticker.sourceMediaFile?.type || 'video/mp4'
+          : sticker.mimeType
+        : undefined;
+      const audioBase64 =
+        sendAudioToo && sticker.audioBlob ? await blobToBase64(sticker.audioBlob) : null;
+      const sourceAudioBase64 =
+        isVideoFile &&
+        sendAudioToo &&
+        !canUseOriginalSource &&
+        !audioBase64 &&
+        sticker.sourceMediaFile &&
+        sticker.sourceMediaFile.size <= 25 * 1024 * 1024
+          ? await blobToBase64(sticker.sourceMediaFile)
+          : null;
+
+      const res = await fetch(`${normalizedUrl}/api/send-sticker`, {
+        method: 'POST',
+        headers: buildHeaders(),
+        signal,
+        body: JSON.stringify({
+          to: targetPhone.trim() || 'self',
+          sendMode: modeOverride ?? sendMode,
+          stickerBase64,
+          videoBase64,
+          videoMime,
+          isOriginalSource: canUseOriginalSource,
+          hasCustomAudio: Boolean(sticker.hasCustomAudio),
+          width: sticker.width,
+          height: sticker.height,
+          seconds: sticker.durationMs
+            ? Math.max(1, Math.round(sticker.durationMs / 1000))
+            : undefined,
+          jpegThumbnailBase64: sticker.thumbnailBase64,
+          audioBase64,
+          sourceAudioBase64,
+          sourceAudioMime: sourceAudioBase64 ? sticker.sourceMediaFile?.type : undefined,
+          trimStart: sticker.trimStart,
+          trimEnd: sticker.trimEnd,
+          speed: sticker.speed,
+        }),
+      });
+
+      const data = await parseBotJson<{
+        success?: boolean;
+        error?: string;
+        toJid?: string;
+        audioSent?: boolean;
+        botBuild?: number;
+        note?: string;
+      }>(res, '/api/send-sticker');
+
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || `Gagal mengirim stiker (HTTP ${res.status}).`);
+      }
+
+      return data;
+    },
+    [normalizedUrl, buildHeaders, sendMode],
+  );
+
   const sendStickerToWa = useCallback(
     async (sticker: GeneratedSticker, targetPhone = 'self', sendAudioToo = true) => {
       setIsSending(true);
       setConnectError(null);
       setSendNotice(null);
       try {
-        const isVideoFile = sticker.fileExtension !== 'webp';
-        const canUseOriginalSource =
-          isVideoFile &&
-          !sticker.hasCanvasEdits &&
-          Boolean(sticker.sourceMediaFile) &&
-          (sticker.sourceMediaFile?.size ?? 0) <= 25 * 1024 * 1024;
-
-        const stickerBase64 = isVideoFile ? null : await blobToBase64(sticker.blob);
-        const videoBase64 = isVideoFile
-          ? await blobToBase64(canUseOriginalSource ? sticker.sourceMediaFile! : sticker.blob)
-          : null;
-        const videoMime = isVideoFile
-          ? canUseOriginalSource
-            ? sticker.sourceMediaFile?.type || 'video/mp4'
-            : sticker.mimeType
-          : undefined;
-        const audioBase64 =
-          sendAudioToo && sticker.audioBlob ? await blobToBase64(sticker.audioBlob) : null;
-        const sourceAudioBase64 =
-          isVideoFile &&
-          sendAudioToo &&
-          !canUseOriginalSource &&
-          !audioBase64 &&
-          sticker.sourceMediaFile &&
-          sticker.sourceMediaFile.size <= 25 * 1024 * 1024
-            ? await blobToBase64(sticker.sourceMediaFile)
-            : null;
-
-        const res = await fetch(`${normalizedUrl}/api/send-sticker`, {
-          method: 'POST',
-          headers: buildHeaders(),
-          body: JSON.stringify({
-            to: targetPhone.trim() || 'self',
-            sendMode,
-            stickerBase64,
-            videoBase64,
-            videoMime,
-            isOriginalSource: canUseOriginalSource,
-            hasCustomAudio: Boolean(sticker.hasCustomAudio),
-            width: sticker.width,
-            height: sticker.height,
-            seconds: sticker.durationMs
-              ? Math.max(1, Math.round(sticker.durationMs / 1000))
-              : undefined,
-            jpegThumbnailBase64: sticker.thumbnailBase64,
-            audioBase64,
-            sourceAudioBase64,
-            sourceAudioMime: sourceAudioBase64 ? sticker.sourceMediaFile?.type : undefined,
-            trimStart: sticker.trimStart,
-            trimEnd: sticker.trimEnd,
-            speed: sticker.speed,
-          }),
-        });
-
-        const data = await parseBotJson<{
-          success?: boolean;
-          error?: string;
-          toJid?: string;
-          audioSent?: boolean;
-          botBuild?: number;
-          note?: string;
-        }>(res, '/api/send-sticker');
-
-        if (!res.ok || !data.success) {
-          throw new Error(data.error || `Gagal mengirim stiker (HTTP ${res.status}).`);
-        }
+        const data = await postStickerRequest(sticker, targetPhone, sendAudioToo);
 
         const isOutdatedBot = (data.botBuild ?? botState?.botBuild ?? 0) < EXPECTED_BOT_BUILD;
         const staleHint = isOutdatedBot
@@ -287,7 +303,107 @@ export function useWhatsappBot() {
         setIsSending(false);
       }
     },
-    [normalizedUrl, buildHeaders, sendMode, botState?.botBuild],
+    [postStickerRequest, botState?.botBuild],
+  );
+
+  const sendSoundStickersBatchToWa = useCallback(
+    async (
+      stickers: GeneratedSticker[],
+      targetPhone = 'self',
+      options?: {
+        onProgress?: (done: number, total: number) => void;
+        signal?: AbortSignal;
+      },
+    ) => {
+      if (stickers.length === 0) {
+        setConnectError('Minimal harus ada 1 stiker sebelum dikirim ke WA.');
+        return { sentCount: 0, audioSentCount: 0, failedCount: 0 };
+      }
+
+      setIsSending(true);
+      setConnectError(null);
+      setSendNotice(null);
+
+      let sentCount = 0;
+      let audioSentCount = 0;
+      let failedCount = 0;
+      let lastError: string | null = null;
+      let minBotBuild = Number.POSITIVE_INFINITY;
+
+      try {
+        for (let i = 0; i < stickers.length; i++) {
+          if (options?.signal?.aborted) {
+            throw new DOMException('Pengiriman dibatalkan', 'AbortError');
+          }
+
+          try {
+            const data = await postStickerRequest(
+              stickers[i],
+              targetPhone,
+              true,
+              'sound-sticker',
+              options?.signal,
+            );
+            sentCount += 1;
+            if (data.audioSent) audioSentCount += 1;
+            if (typeof data.botBuild === 'number') {
+              minBotBuild = Math.min(minBotBuild, data.botBuild);
+            }
+          } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') throw err;
+            failedCount += 1;
+            lastError = err instanceof Error ? err.message : 'Gagal mengirim salah satu stiker.';
+          }
+
+          options?.onProgress?.(i + 1, stickers.length);
+
+          if (i < stickers.length - 1) {
+            await new Promise<void>((resolve, reject) => {
+              const timer = window.setTimeout(() => {
+                options?.signal?.removeEventListener('abort', onAbort);
+                resolve();
+              }, 450);
+              const onAbort = () => {
+                window.clearTimeout(timer);
+                reject(new DOMException('Pengiriman dibatalkan', 'AbortError'));
+              };
+              options?.signal?.addEventListener('abort', onAbort, { once: true });
+            });
+          }
+        }
+
+        if (sentCount === 0 && lastError) {
+          throw new Error(lastError);
+        }
+
+        const effectiveBuild = Number.isFinite(minBotBuild)
+          ? minBotBuild
+          : (botState?.botBuild ?? 0);
+        const staleHint =
+          effectiveBuild < EXPECTED_BOT_BUILD
+            ? ' Server wa-bot perlu di-restart (Ctrl+C lalu npm start) agar audio stiker aktif.'
+            : '';
+
+        setSendNotice(
+          `${sentCount}/${stickers.length} stiker terkirim (${audioSentCount} bersuara)${
+            failedCount > 0 ? `, ${failedCount} gagal` : ''
+          }.${staleHint}`,
+        );
+        return { sentCount, audioSentCount, failedCount };
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          setSendNotice(
+            `Pengiriman dihentikan (${sentCount}/${stickers.length} stiker sempat terkirim, ${audioSentCount} bersuara).`,
+          );
+          throw err;
+        }
+        setConnectError(err instanceof Error ? err.message : 'Gagal mengirim batch stiker.');
+        return { sentCount, audioSentCount, failedCount };
+      } finally {
+        setIsSending(false);
+      }
+    },
+    [postStickerRequest, botState?.botBuild],
   );
 
   const sendStickerPackToWa = useCallback(
@@ -390,6 +506,7 @@ export function useWhatsappBot() {
     requestPairingCode,
     logout,
     sendStickerToWa,
+    sendSoundStickersBatchToWa,
     sendStickerPackToWa,
   };
 }

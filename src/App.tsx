@@ -14,7 +14,7 @@ import {
 import { createSamplePhotoFile, createSampleVideoFile } from './lib/sampleGenerator';
 import { exportStickerVideo } from './lib/videoExporter';
 import { buildWaMeUrl } from './lib/waLinks';
-import { buildWastickersArchive } from './lib/wastickersPacker';
+import { buildStickerAudioArchive, buildWastickersArchive } from './lib/wastickersPacker';
 import {
   DEFAULT_EDIT_CONFIG,
   GeneratedSticker,
@@ -104,6 +104,33 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const lineBatchStickersRef = useRef<GeneratedSticker[]>([]);
+  const autoPlayNextRef = useRef(false);
+
+  const revokeUnusedSticker = useCallback(
+    (prev: GeneratedSticker | null) => {
+      if (!prev) return;
+      const inPack = packStickers.some((s) => s.id === prev.id);
+      const inLineBatch = lineBatchStickersRef.current.some((s) => s.id === prev.id);
+      if (!inPack && !inLineBatch) {
+        revokeStickerUrls(prev);
+      }
+    },
+    [packStickers],
+  );
+
+  useEffect(() => {
+    if (!generated || !autoPlayNextRef.current) return;
+    autoPlayNextRef.current = false;
+    const audioEl = resultAudioRef.current;
+    if (generated.audioPreviewUrl && audioEl) {
+      setResultMuted(false);
+      audioEl.currentTime = 0;
+      void audioEl.play().catch(() => {
+        setResultMuted(true);
+      });
+    }
+  }, [generated]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -306,9 +333,7 @@ export function App() {
         );
         const previewUrl = URL.createObjectURL(blob);
         setGenerated((prev) => {
-          if (prev && !packStickers.some((s) => s.id === prev.id)) {
-            revokeStickerUrls(prev);
-          }
+          revokeUnusedSticker(prev);
           return {
             id: crypto.randomUUID(),
             kind: 'image',
@@ -358,9 +383,7 @@ export function App() {
           config.bottomText.trim().length > 0;
         const previewUrl = URL.createObjectURL(result.blob);
         setGenerated((prev) => {
-          if (prev && !packStickers.some((s) => s.id === prev.id)) {
-            revokeStickerUrls(prev);
-          }
+          revokeUnusedSticker(prev);
           return {
             id: crypto.randomUUID(),
             kind: 'video',
@@ -500,30 +523,65 @@ export function App() {
     }
   };
 
-  const handleLineGeneratedSingle = (sticker: GeneratedSticker) => {
+  const normalizeLineMeta = (meta: { title: string; author: string }): StickerPackMeta => ({
+    title: meta.title.slice(0, 64) || 'Paket Stiker LINE',
+    author: meta.author.slice(0, 64) || 'StikerWA',
+  });
+
+  const handleLineGeneratedSingle = (
+    sticker: GeneratedSticker,
+    options?: { autoPlayAudio?: boolean },
+  ) => {
     setErrorMsg(null);
     setShareNotice(null);
     bot.clearSendNotice();
     resultAudioRef.current?.pause();
     setResultMuted(true);
-    setGenerated((prev) => {
-      if (prev && !packStickers.some((s) => s.id === prev.id)) {
-        revokeStickerUrls(prev);
+    autoPlayNextRef.current = Boolean(options?.autoPlayAudio);
+
+    if (generated?.id === sticker.id && options?.autoPlayAudio && sticker.audioPreviewUrl) {
+      autoPlayNextRef.current = false;
+      const audioEl = resultAudioRef.current;
+      if (audioEl) {
+        setResultMuted(false);
+        audioEl.currentTime = 0;
+        void audioEl.play().catch(() => {
+          setResultMuted(true);
+        });
       }
+      return;
+    }
+
+    setGenerated((prev) => {
+      revokeUnusedSticker(prev);
       return sticker;
     });
+  };
+
+  const handleLineSyncBatchStickers = (
+    stickers: GeneratedSticker[],
+    meta: { title: string; author: string },
+  ) => {
+    const nextIds = new Set(stickers.map((s) => s.id));
+    for (const old of lineBatchStickersRef.current) {
+      if (!nextIds.has(old.id) && old.id !== generated?.id) {
+        revokeStickerUrls(old);
+      }
+    }
+    lineBatchStickersRef.current = stickers;
+
+    setPackMeta(normalizeLineMeta(meta));
+    setPackStickers(stickers.slice(0, WA_MAX_PACK_STICKERS));
+    setPackError(null);
   };
 
   const handleLineExportPackBatch = async (
     stickers: GeneratedSticker[],
     meta: { title: string; author: string },
   ) => {
-    const nextMeta = {
-      title: meta.title.slice(0, 64) || 'Paket Stiker LINE',
-      author: meta.author.slice(0, 64) || 'StikerWA',
-    };
+    const nextMeta = normalizeLineMeta(meta);
     setPackMeta(nextMeta);
-    setPackStickers(stickers);
+    setPackStickers(stickers.slice(0, WA_MAX_PACK_STICKERS));
     setPackError(null);
     setIsExportingPack(true);
     try {
@@ -537,18 +595,50 @@ export function App() {
     }
   };
 
+  const handleLineExportAudioZipBatch = async (
+    stickers: GeneratedSticker[],
+    meta: { title: string; author: string },
+  ) => {
+    const nextMeta = normalizeLineMeta(meta);
+    setPackError(null);
+    setIsExportingPack(true);
+    try {
+      const { blob, filename } = await buildStickerAudioArchive(stickers, nextMeta);
+      triggerDownload(blob, filename);
+    } catch (err) {
+      setPackError(err instanceof Error ? err.message : 'Gagal membuat file ZIP stiker.');
+      throw err;
+    } finally {
+      setIsExportingPack(false);
+    }
+  };
+
   const handleLineSendPackBatch = async (
     stickers: GeneratedSticker[],
     meta: { title: string; author: string },
   ) => {
-    const nextMeta = {
-      title: meta.title.slice(0, 64) || 'Paket Stiker LINE',
-      author: meta.author.slice(0, 64) || 'StikerWA',
-    };
+    const nextMeta = normalizeLineMeta(meta);
     setPackMeta(nextMeta);
-    setPackStickers(stickers);
+    setPackStickers(stickers.slice(0, WA_MAX_PACK_STICKERS));
     setPackError(null);
     return await bot.sendStickerPackToWa(stickers, nextMeta, 'self');
+  };
+
+  const handleLineSendSoundBatch = async (
+    stickers: GeneratedSticker[],
+    target: 'self' | 'channel',
+    options?: {
+      onProgress?: (done: number, total: number) => void;
+      signal?: AbortSignal;
+    },
+  ) => {
+    const recipient =
+      target === 'channel'
+        ? isChannelTarget
+          ? bot.targetRecipient
+          : DEFAULT_CHANNEL_URL
+        : 'self';
+    return await bot.sendSoundStickersBatchToWa(stickers, recipient, options);
   };
 
   const hasAudioInResult = Boolean(
@@ -732,8 +822,11 @@ export function App() {
               botUrl={bot.botUrl}
               botConnected={bot.isConnected}
               onGeneratedSingle={handleLineGeneratedSingle}
+              onSyncBatchStickers={handleLineSyncBatchStickers}
               onExportPackBatch={handleLineExportPackBatch}
+              onExportAudioZipBatch={handleLineExportAudioZipBatch}
               onSendPackBatch={handleLineSendPackBatch}
+              onSendSoundBatchToWa={handleLineSendSoundBatch}
               onError={setErrorMsg}
             />
           ) : (

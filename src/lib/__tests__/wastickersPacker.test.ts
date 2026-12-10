@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 import { describe, expect, it, vi } from 'vitest';
-import { buildWastickersArchive } from '../wastickersPacker';
+import { buildStickerAudioArchive, buildWastickersArchive } from '../wastickersPacker';
 import * as canvasRenderer from '../canvasRenderer';
 import { GeneratedSticker, WA_STATIC_MAX_BYTES } from '../../types/sticker';
 
@@ -45,5 +45,40 @@ describe('wastickersPacker', () => {
     await expect(
       buildWastickersArchive([], { title: 'Kosong', author: 'Test' }),
     ).rejects.toThrow();
+  });
+
+  it('bundles both .webp visuals and .wav audio files in buildStickerAudioArchive', async () => {
+    const stickersWithAudio: GeneratedSticker[] = [1, 2].map((n) => ({
+      id: `audio-${n}`,
+      kind: 'video',
+      name: `line-${n}.webp`,
+      blob: new Blob([new Uint8Array([0x52, 0x49, 0x46, 0x46])], { type: 'image/webp' }),
+      previewUrl: `blob:mock-${n}`,
+      sizeBytes: 24000,
+      mimeType: 'image/webp',
+      fileExtension: 'webp',
+      width: 512,
+      height: 512,
+      qualityUsed: 0.78,
+      audioBlob: new Blob([new Uint8Array([0x52, 0x49, 0x46, 0x46])], { type: 'audio/wav' }),
+      audioSizeBytes: 12000,
+      audioDurationMs: 1400,
+      hasCustomAudio: true,
+      createdAt: Date.now(),
+    }));
+
+    const { blob, filename, audioCount } = await buildStickerAudioArchive(stickersWithAudio, {
+      title: 'LINE Bersuara',
+      author: 'LINE',
+    });
+
+    expect(filename).toBe('line-bersuara-stiker-suara.zip');
+    expect(audioCount).toBe(2);
+    const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+    expect(zip.file('01.webp')).not.toBeNull();
+    expect(zip.file('01.wav')).not.toBeNull();
+    expect(zip.file('02.webp')).not.toBeNull();
+    expect(zip.file('02.wav')).not.toBeNull();
+    expect(await zip.file('info.txt')?.async('string')).toContain('Stiker Bersuara: 2');
   });
 });
