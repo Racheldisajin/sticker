@@ -45,7 +45,15 @@ interface SettingsModalProps {
   onClearPack: () => void;
   onDownloadSingle: (sticker: GeneratedSticker) => void;
   onExportPack: () => void;
+  onExportAudioZip?: () => void;
   onSendPackToWa: () => void;
+  onSendSoundBatchToWa?: (
+    target: 'self' | 'channel',
+    options?: {
+      onProgress?: (done: number, total: number) => void;
+      signal?: AbortSignal;
+    },
+  ) => Promise<{ sentCount: number; audioSentCount: number; failedCount: number }>;
   isExportingPack: boolean;
   packError: string | null;
   onClose: () => void;
@@ -89,7 +97,9 @@ export function SettingsModal({
   onClearPack,
   onDownloadSingle,
   onExportPack,
+  onExportAudioZip,
   onSendPackToWa,
+  onSendSoundBatchToWa,
   isExportingPack,
   packError,
   onClose,
@@ -236,11 +246,13 @@ export function SettingsModal({
               onClearPack={onClearPack}
               onDownloadSingle={onDownloadSingle}
               onExportPack={onExportPack}
+              onExportAudioZip={onExportAudioZip}
               isExportingPack={isExportingPack}
               packError={packError}
               botConnected={botState?.status === 'connected'}
               isSendingPack={isSending}
               onSendPackToWa={onSendPackToWa}
+              onSendSoundBatchToWa={onSendSoundBatchToWa}
               sendPackNotice={sendNotice}
             />
           </div>

@@ -504,7 +504,7 @@ export function LineStickerPanel({
 
                     {soundCount > 0 && (
                       <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                        Suara stiker dikirim satu per satu sebagai Sound Sticker agar tetap berbunyi di WhatsApp (format paket ZIP WA belum mendukung audio).
+                        Di chat pribadi/grup, suara menempel langsung di tiap stiker (format paket ZIP WA tidak mendukung audio). Di Saluran WA, suara dikirim otomatis lewat Video 1:1 MP4 atau Voice Note pendamping agar tetap bisa diputar.
                       </p>
                     )}
                   </>

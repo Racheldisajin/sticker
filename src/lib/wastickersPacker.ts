@@ -29,16 +29,21 @@ export async function buildWastickersArchive(
     throw new Error('Tambahkan minimal 1 stiker ke paket sebelum mengekspor.');
   }
 
+  const webpStickers = stickers.filter((s) => s.fileExtension === 'webp').slice(0, 30);
+  if (webpStickers.length === 0) {
+    throw new Error('Ekspor .wastickers hanya mendukung stiker .webp (dari Gambar atau Link LINE).');
+  }
+
   const zip = new JSZip();
   const { safeTitle, safeAuthor, slug } = normalizePackMeta(meta);
 
   zip.file('title.txt', safeTitle);
   zip.file('author.txt', safeAuthor);
 
-  const trayPng = await createTrayPngFromStickerBlob(stickers[0].blob);
+  const trayPng = await createTrayPngFromStickerBlob(webpStickers[0].blob);
   zip.file('tray.png', trayPng);
 
-  stickers.slice(0, 30).forEach((sticker, idx) => {
+  webpStickers.forEach((sticker, idx) => {
     const fileIndex = String(idx + 1).padStart(2, '0');
     zip.file(`${fileIndex}.webp`, sticker.blob);
   });
@@ -73,7 +78,7 @@ export async function buildStickerAudioArchive(
 
   stickers.forEach((sticker, idx) => {
     const fileIndex = String(idx + 1).padStart(2, '0');
-    zip.file(`${fileIndex}.webp`, sticker.blob);
+    zip.file(`${fileIndex}.${sticker.fileExtension}`, sticker.blob);
     if (sticker.audioBlob) {
       zip.file(`${fileIndex}.wav`, sticker.audioBlob);
       audioCount += 1;

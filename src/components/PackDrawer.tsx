@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { formatBytes } from '../lib/canvasRenderer';
 import {
   GeneratedSticker,
@@ -14,11 +15,19 @@ interface PackDrawerProps {
   onClearPack: () => void;
   onDownloadSingle: (sticker: GeneratedSticker) => void;
   onExportPack: () => void;
+  onExportAudioZip?: () => void;
   isExportingPack: boolean;
   packError: string | null;
   botConnected?: boolean;
   isSendingPack?: boolean;
   onSendPackToWa?: () => void;
+  onSendSoundBatchToWa?: (
+    target: 'self' | 'channel',
+    options?: {
+      onProgress?: (done: number, total: number) => void;
+      signal?: AbortSignal;
+    },
+  ) => Promise<{ sentCount: number; audioSentCount: number; failedCount: number }>;
   sendPackNotice?: string | null;
 }
 
@@ -30,17 +39,51 @@ export function PackDrawer({
   onClearPack,
   onDownloadSingle,
   onExportPack,
+  onExportAudioZip,
   isExportingPack,
   packError,
   botConnected = false,
   isSendingPack = false,
   onSendPackToWa,
+  onSendSoundBatchToWa,
   sendPackNotice,
 }: PackDrawerProps) {
-  const staticCount = stickers.filter((s) => s.kind === 'image').length;
-  const animatedCount = stickers.filter((s) => s.kind === 'video').length;
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
+  const [isSendingSoundBatch, setIsSendingSoundBatch] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const webpStickers = stickers.filter((s) => s.fileExtension === 'webp');
+  const staticCount = webpStickers.filter((s) => s.kind === 'image').length;
+  const animatedCount = webpStickers.filter((s) => s.kind === 'video').length;
+  const audioCount = stickers.filter((s) => Boolean(s.audioBlob || s.hasCustomAudio)).length;
   const hasMixedKinds = staticCount > 0 && animatedCount > 0;
-  const meetsMinCount = stickers.length >= WA_MIN_PACK_STICKERS;
+  const meetsMinCount = webpStickers.length >= WA_MIN_PACK_STICKERS;
+
+  const handleTriggerSoundBatch = async (target: 'self' | 'channel') => {
+    if (!onSendSoundBatchToWa || stickers.length === 0) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setIsSendingSoundBatch(true);
+    setBatchProgress({ done: 0, total: stickers.length });
+    try {
+      await onSendSoundBatchToWa(target, {
+        signal: controller.signal,
+        onProgress: (done, total) => setBatchProgress({ done, total }),
+      });
+    } catch {
+      // Errors or abort notices handled by bot hook
+    } finally {
+      setIsSendingSoundBatch(false);
+      setBatchProgress(null);
+      abortRef.current = null;
+    }
+  };
 
   return (
     <section
@@ -48,49 +91,106 @@ export function PackDrawer({
       aria-labelledby="pack-heading"
       className="mt-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-5"
     >
-      <div className="flex flex-col gap-3 border-b border-[var(--border-hairline)] pb-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h2 id="pack-heading" className="text-base font-bold">
-            Paket Stiker WhatsApp ({stickers.length}/{WA_MAX_PACK_STICKERS})
-          </h2>
-          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            Kumpulkan minimal {WA_MIN_PACK_STICKERS} stiker untuk ekspor file .wastickers ke HP Anda.
-          </p>
-        </div>
+      <div className="flex flex-col gap-3 border-b border-[var(--border-hairline)] pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 id="pack-heading" className="text-base font-bold">
+              Paket Stiker WhatsApp ({stickers.length}/{WA_MAX_PACK_STICKERS})
+            </h2>
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              {audioCount > 0
+                ? `${audioCount} stiker membawa audio. Kirim Semua Bersuara agar suaranya aktif di chat atau Saluran WA.`
+                : `Kumpulkan minimal ${WA_MIN_PACK_STICKERS} stiker untuk kirim paket atau ekspor .wastickers.`}
+            </p>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2">
           {stickers.length > 0 && (
             <button
               type="button"
               onClick={onClearPack}
-              className="min-h-[44px] rounded-md border border-[var(--border-hairline)] px-3.5 text-sm font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+              disabled={isSendingSoundBatch}
+              className="min-h-[44px] rounded-md border border-[var(--border-hairline)] px-3.5 text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
             >
               Kosongkan
             </button>
           )}
-          <button
-            type="button"
-            onClick={onExportPack}
-            disabled={stickers.length === 0 || isExportingPack}
-            className="min-h-[44px] rounded-md border border-[var(--border-hairline)] bg-[var(--bg-page)] px-4 text-sm font-semibold hover:bg-[var(--bg-subtle)] disabled:opacity-50"
-          >
-            {isExportingPack ? 'Membuat .wastickers...' : 'Unduh .wastickers'}
-          </button>
-          {onSendPackToWa && (
-            <button
-              type="button"
-              onClick={onSendPackToWa}
-              disabled={stickers.length === 0 || isSendingPack || !botConnected}
-              className="min-h-[44px] rounded-md bg-[var(--accent-bg)] px-4 text-sm font-semibold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
-            >
-              {isSendingPack
-                ? 'Mengirim Paket...'
-                : botConnected
-                  ? 'Kirim Paket ke WA Saya'
-                  : 'Bot WA Offline'}
-            </button>
-          )}
         </div>
+
+        {stickers.length > 0 && (
+          <div className="space-y-2">
+            {isSendingSoundBatch ? (
+              <button
+                type="button"
+                onClick={() => abortRef.current?.abort()}
+                className="min-h-[44px] w-full rounded-md border border-red-400 px-4 text-xs font-bold text-red-500 hover:bg-red-500/10"
+              >
+                {batchProgress
+                  ? `Batal (Mengirim ${batchProgress.done}/${batchProgress.total} stiker bersuara...)`
+                  : 'Batal mengirim'}
+              </button>
+            ) : (
+              <>
+                {botConnected && onSendSoundBatchToWa && (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      disabled={isSendingPack}
+                      onClick={() => void handleTriggerSoundBatch('self')}
+                      className="min-h-[44px] rounded-md bg-[var(--accent-bg)] px-4 text-xs font-bold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                    >
+                      {audioCount > 0
+                        ? `Kirim Semua Bersuara ke WA Saya (${stickers.length})`
+                        : `Kirim Semua ke WA Saya (${stickers.length})`}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSendingPack}
+                      onClick={() => void handleTriggerSoundBatch('channel')}
+                      className="min-h-[44px] rounded-md border border-[var(--accent-bg)] bg-[var(--accent-soft)] px-4 text-xs font-bold text-[var(--accent-soft-fg)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                    >
+                      Kirim Semua ke Saluran WA ({stickers.length})
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {onExportAudioZip && audioCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={onExportAudioZip}
+                      disabled={isExportingPack}
+                      className="min-h-[44px] rounded-md border border-[var(--border-hairline)] bg-[var(--bg-page)] px-3.5 text-xs font-semibold hover:bg-[var(--bg-subtle)] disabled:opacity-50"
+                    >
+                      Unduh ZIP (.webp + Audio)
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onExportPack}
+                    disabled={webpStickers.length === 0 || isExportingPack}
+                    className="min-h-[44px] rounded-md border border-[var(--border-hairline)] bg-[var(--bg-page)] px-3.5 text-xs font-semibold hover:bg-[var(--bg-subtle)] disabled:opacity-50"
+                  >
+                    {isExportingPack ? 'Membuat .wastickers...' : 'Unduh .wastickers'}
+                  </button>
+                  {onSendPackToWa && (
+                    <button
+                      type="button"
+                      onClick={onSendPackToWa}
+                      disabled={!meetsMinCount || isSendingPack || !botConnected}
+                      className="min-h-[44px] rounded-md border border-[var(--border-hairline)] bg-[var(--bg-page)] px-3.5 text-xs font-semibold hover:bg-[var(--bg-subtle)] disabled:opacity-50"
+                    >
+                      {isSendingPack
+                        ? 'Mengirim Paket...'
+                        : botConnected
+                          ? `Kirim Paket Visual (${Math.min(webpStickers.length, WA_MAX_PACK_STICKERS)}, tanpa suara)`
+                          : 'Bot WA Offline'}
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {sendPackNotice && (
@@ -116,13 +216,13 @@ export function PackDrawer({
           role="status"
           className="mt-4 rounded-md border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
         >
-          Catatan WhatsApp: Paket Anda berisi {staticCount} stiker foto dan {animatedCount} stiker video. WhatsApp mewajibkan satu paket hanya berisi stiker foto saja atau stiker animasi saja agar bisa diimpor.
+          Catatan WhatsApp: Paket Anda berisi {staticCount} stiker foto dan {animatedCount} stiker video. Untuk mode Kirim Paket Visual, stiker otomatis disamakan sebagai animasi.
         </div>
       )}
 
       {!hasMixedKinds && stickers.length > 0 && !meetsMinCount && (
         <div className="mt-4 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
-          Tambahkan {WA_MIN_PACK_STICKERS - stickers.length} stiker lagi agar memenuhi syarat minimal 3 stiker untuk impor paket di WhatsApp. File .wastickers tetap dapat diekspor sekarang untuk pratinjau.
+          Tambahkan {WA_MIN_PACK_STICKERS - webpStickers.length} stiker .webp lagi jika ingin mengirim mode Paket Visual atau ekspor .wastickers. Tombol Kirim Semua Bersuara tetap bisa langsung dipakai sekarang.
         </div>
       )}
 
@@ -163,7 +263,7 @@ export function PackDrawer({
             Belum ada stiker di paket
           </p>
           <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            Buat stiker foto atau MP4 di atas, lalu klik Simpan ke Paket WA.
+            Buat stiker video, gambar + audio, atau generate dari Link LINE lalu tambahkan ke Paket.
           </p>
         </div>
       ) : (
@@ -174,16 +274,35 @@ export function PackDrawer({
               className="flex flex-col rounded-md border border-[var(--border-hairline)] bg-[var(--bg-page)] p-2"
             >
               <div className="sticker-checkerboard relative aspect-square w-full overflow-hidden rounded border border-[var(--border-hairline)]">
-                <img
-                  src={item.previewUrl}
-                  alt={`Stiker paket nomor ${idx + 1}`}
-                  width={512}
-                  height={512}
-                  className="h-full w-full object-contain"
-                />
+                {item.fileExtension !== 'webp' ? (
+                  <video
+                    src={item.previewUrl}
+                    muted
+                    loop
+                    autoPlay
+                    playsInline
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <img
+                    src={item.previewUrl}
+                    alt={`Stiker paket nomor ${idx + 1}`}
+                    width={512}
+                    height={512}
+                    className="h-full w-full object-contain"
+                  />
+                )}
                 <span className="font-mono-num absolute top-1 left-1 rounded bg-slate-900/80 px-1.5 py-0.5 text-[10px] font-semibold text-white">
                   {item.kind === 'video' ? 'ANIM' : 'FOTO'}
                 </span>
+                {(item.audioBlob || item.hasCustomAudio) && (
+                  <span
+                    aria-label="Memiliki suara"
+                    className="absolute right-1 bottom-1 rounded bg-slate-900/80 px-1 text-[10px] text-white"
+                  >
+                    🔊
+                  </span>
+                )}
               </div>
 
               <div className="mt-2 flex items-center justify-between text-[11px] text-[var(--text-secondary)]">

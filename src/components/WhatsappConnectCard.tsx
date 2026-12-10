@@ -302,7 +302,7 @@ export function WhatsappConnectCard({
               </button>
             </div>
             <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
-              Stiker Suara (WebP .sa) mengirim stiker animasi bersuara seperti fitur Sound Sticker WA (tombol speaker di pojok stiker). Jika di saluran WA suara stiker belum muncul pada versi WA Anda, gunakan Video Kotak 1:1 (MP4) atau coba kirim ke Chat Pribadi.
+              Stiker Suara (WebP .sa) mengirim stiker bersuara di chat pribadi/grup (tombol speaker di pojok stiker). Untuk Saluran WA, mode Video Kotak 1:1 mengirim MP4 bersuara, sedangkan mode Stiker Suara otomatis menyertakan Voice Note pendamping agar pengikut Saluran tetap bisa memutar suaranya.
             </p>
           </div>
 

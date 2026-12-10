@@ -1143,19 +1143,17 @@ export function App() {
                   >
                     Bagikan (HP)
                   </button>
-                  {generated.fileExtension === 'webp' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        handleAddToPack(generated);
-                        setSettingsSection('pack');
-                        setSettingsOpen(true);
-                      }}
-                      className="min-h-[44px] rounded-md border border-[var(--border-hairline)] px-3 text-xs font-semibold hover:bg-[var(--bg-subtle)]"
-                    >
-                      Paket ({packStickers.length})
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleAddToPack(generated);
+                      setSettingsSection('pack');
+                      setSettingsOpen(true);
+                    }}
+                    className="min-h-[44px] rounded-md border border-[var(--border-hairline)] px-3 text-xs font-semibold hover:bg-[var(--bg-subtle)]"
+                  >
+                    Paket ({packStickers.length})
+                  </button>
                 </div>
 
                 {shareNotice && (
@@ -1226,7 +1224,11 @@ export function App() {
         }}
         onDownloadSingle={handleDownloadSticker}
         onExportPack={() => void handleExportPack()}
+        onExportAudioZip={() => void handleLineExportAudioZipBatch(packStickers, packMeta)}
         onSendPackToWa={() => void bot.sendStickerPackToWa(packStickers, packMeta, 'self')}
+        onSendSoundBatchToWa={(target, options) =>
+          handleLineSendSoundBatch(packStickers, target, options)
+        }
         isExportingPack={isExportingPack}
         packError={packError}
         onClose={() => setSettingsOpen(false)}

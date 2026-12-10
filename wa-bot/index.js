@@ -34,7 +34,7 @@ try {
 const PORT = Number(process.env.PORT || 3001);
 const BOT_API_TOKEN = (process.env.BOT_API_TOKEN || '').trim();
 const DEFAULT_BOT_PHONE = (process.env.BOT_PHONE || '085892753621').trim();
-const BOT_BUILD = 6;
+const BOT_BUILD = 7;
 const SESSION_DIR = path.join(__dirname, 'zapo_session');
 const DB_PATH = path.join(SESSION_DIR, 'zapo.sqlite');
 const MIME_AUDIO_STIKER = 'audio/ogg; codecs=opus';
@@ -772,11 +772,159 @@ async function uploadNewsletterAudioPlaintext(oggBuffer, mimetype) {
   };
 }
 
+async function encodeWebpToSquareMp4(webpBuffer, wavBuffer) {
+  const workDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'stikerwa-wpmp4-'));
+  const outMp4Path = path.join(workDir, 'out.mp4');
+  const thumbPath = path.join(workDir, 'thumb.jpg');
+  const wavPath = path.join(workDir, 'audio.wav');
+
+  try {
+    await fsp.writeFile(wavPath, wavBuffer);
+
+    let durationSec = 2;
+    try {
+      const { stderr } = await execFileAsync(ffmpegPath, ['-i', wavPath]).catch((err) => err);
+      const match = String(stderr || '').match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+      if (match) {
+        const secs = Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+        if (secs > 0) durationSec = Math.min(30, Math.max(0.6, secs));
+      }
+    } catch {
+      // Keep default duration
+    }
+
+    const img = new webp.Image();
+    await img.load(webpBuffer);
+
+    if (img.hasAnim && img.frames && img.frames.length > 1) {
+      const frameBuffers = await img.demux({ buffers: true });
+      const concatLines = [];
+      let lastPngPath = null;
+
+      for (let i = 0; i < frameBuffers.length; i++) {
+        const frameWebp = path.join(workDir, `fr_${i}.webp`);
+        const framePng = path.join(workDir, `fr_${i}.png`);
+        await fsp.writeFile(frameWebp, frameBuffers[i]);
+        await execFileAsync(ffmpegPath, [
+          '-y',
+          '-i',
+          frameWebp,
+          '-vf',
+          'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=white',
+          framePng,
+        ]);
+        const delaySec = Math.max(0.03, (img.frames[i]?.delay || 80) / 1000).toFixed(3);
+        const safePath = framePng.replace(/\\/g, '/').replace(/'/g, "'\\''");
+        concatLines.push(`file '${safePath}'`, `duration ${delaySec}`);
+        lastPngPath = framePng;
+      }
+
+      if (lastPngPath) {
+        const safeLast = lastPngPath.replace(/\\/g, '/').replace(/'/g, "'\\''");
+        concatLines.push(`file '${safeLast}'`);
+      }
+
+      const listPath = path.join(workDir, 'frames.txt');
+      await fsp.writeFile(listPath, concatLines.join('\n'), 'utf8');
+
+      await execFileAsync(ffmpegPath, [
+        '-y',
+        '-stream_loop',
+        '-1',
+        '-f',
+        'concat',
+        '-safe',
+        '0',
+        '-i',
+        listPath,
+        '-i',
+        wavPath,
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '96k',
+        '-ac',
+        '1',
+        '-t',
+        durationSec.toFixed(2),
+        '-movflags',
+        '+faststart',
+        outMp4Path,
+      ]);
+
+      if (lastPngPath) {
+        await execFileAsync(ffmpegPath, [
+          '-y',
+          '-i',
+          path.join(workDir, 'fr_0.png'),
+          '-vf',
+          'scale=252:252',
+          thumbPath,
+        ]).catch(() => {});
+      }
+    } else {
+      const staticWebp = path.join(workDir, 'static.webp');
+      await fsp.writeFile(staticWebp, webpBuffer);
+      await execFileAsync(ffmpegPath, [
+        '-y',
+        '-loop',
+        '1',
+        '-i',
+        staticWebp,
+        '-i',
+        wavPath,
+        '-vf',
+        'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=white',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-tune',
+        'stillimage',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '96k',
+        '-ac',
+        '1',
+        '-t',
+        durationSec.toFixed(2),
+        '-movflags',
+        '+faststart',
+        outMp4Path,
+      ]);
+      await execFileAsync(ffmpegPath, [
+        '-y',
+        '-i',
+        staticWebp,
+        '-vf',
+        'scale=252:252:force_original_aspect_ratio=decrease,pad=252:252:(ow-iw)/2:(oh-ih)/2:color=white',
+        thumbPath,
+      ]).catch(() => {});
+    }
+
+    const mp4Buffer = await fsp.readFile(outMp4Path);
+    const jpegThumbnail = await fsp.readFile(thumbPath).catch(() => undefined);
+    return { mp4Buffer, jpegThumbnail, durationSec };
+  } finally {
+    await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 async function sendSoundSticker(target, webpBuffer, isAnimated, audioResult) {
   const { width, height } = await getAnimatedWebpInfo(webpBuffer);
 
   if (target.isChannel) {
-    // Channels (Newsletters) use plaintext CDN media without E2EE mediaKey/encSha256
+    // Channels (Newsletters) use plaintext CDN media and do not natively play audio inside stickerMessage.
+    // Send the sticker plus a playable Voice Note companion right underneath so sound works in Channels.
     let channelAudioMessage;
     if (audioResult?.oggBuffer) {
       const nlAudio = await uploadNewsletterAudioPlaintext(
@@ -803,7 +951,20 @@ async function sendSoundSticker(target, webpBuffer, isAnimated, audioResult) {
       isAnimated: Boolean(channelAudioMessage || isAnimated),
       ...(channelAudioMessage ? { audioMessage: channelAudioMessage } : {}),
     });
-    return { audioSent: Boolean(channelAudioMessage) };
+
+    let channelVoiceSent = false;
+    if (audioResult?.oggBuffer) {
+      await client.newsletter.send(target.jid, {
+        type: 'audio',
+        media: audioResult.oggBuffer,
+        mimetype: MIME_AUDIO_STIKER,
+        seconds: audioResult.seconds,
+        ptt: true,
+      });
+      channelVoiceSent = true;
+    }
+
+    return { audioSent: Boolean(channelAudioMessage || channelVoiceSent), channelVoiceSent };
   }
 
   let audioMessage;
@@ -836,7 +997,7 @@ async function sendSoundSticker(target, webpBuffer, isAnimated, audioResult) {
     };
 
     await client.message.send(target.jid, { stickerMessage });
-    return { audioSent: true };
+    return { audioSent: true, channelVoiceSent: false };
   }
 
   await client.message.send(target.jid, {
@@ -847,7 +1008,7 @@ async function sendSoundSticker(target, webpBuffer, isAnimated, audioResult) {
     height,
     isAnimated: Boolean(isAnimated),
   });
-  return { audioSent: false };
+  return { audioSent: false, channelVoiceSent: false };
 }
 
 const app = express();
@@ -1077,9 +1238,14 @@ app.post('/api/send-sticker', async (req, res) => {
         }
       }
 
-      const { audioSent } = await sendSoundSticker(target, webpBuffer, true, audioResult);
+      const { audioSent, channelVoiceSent } = await sendSoundSticker(
+        target,
+        webpBuffer,
+        true,
+        audioResult,
+      );
       console.log(
-        `[SEND] build=${BOT_BUILD} mode=sound-sticker target=${target.jid} channel=${target.isChannel} orig=${Boolean(isOriginalSource)} webp=${webpBuffer.length}B dur=${durationSec.toFixed(2)}s audio=${audioSent ? `${audioResult.durationSec.toFixed(2)}s(sec=${audioResult.seconds})` : 'none'}`,
+        `[SEND] build=${BOT_BUILD} mode=sound-sticker target=${target.jid} channel=${target.isChannel} orig=${Boolean(isOriginalSource)} webp=${webpBuffer.length}B dur=${durationSec.toFixed(2)}s audio=${audioSent ? `${audioResult.durationSec.toFixed(2)}s(sec=${audioResult.seconds})` : 'none'} voice=${channelVoiceSent}`,
       );
       const destText = target.isChannel ? `saluran "${target.label}"` : 'chat WA Anda';
       return res.json({
@@ -1087,35 +1253,79 @@ app.post('/api/send-sticker', async (req, res) => {
         toJid: target.jid,
         audioSent,
         botBuild: BOT_BUILD,
-        note: audioSent
-          ? `Sound Sticker (${Math.round(webpBuffer.length / 1024)} KB, suara ${audioResult.durationSec.toFixed(1)} dtk) dikirim ke ${destText}.`
-          : `Stiker animasi dikirim ke ${destText} (video tanpa trek audio).`,
+        note: channelVoiceSent
+          ? `Stiker + Voice Note suara (${audioResult.durationSec.toFixed(1)} dtk) dikirim ke ${destText}.`
+          : audioSent
+            ? `Sound Sticker (${Math.round(webpBuffer.length / 1024)} KB, suara ${audioResult.durationSec.toFixed(1)} dtk) dikirim ke ${destText}.`
+            : `Stiker animasi dikirim ke ${destText} (video tanpa trek audio).`,
       });
     }
 
-    // Path 2: Static or Animated WebP (with optional custom/LINE WAV audio -> Sound Sticker)
-    let webpBuffer = await attachStickerExif(decodeBase64Payload(stickerBase64));
+    // Path 2: Static or Animated WebP (with optional custom/LINE WAV audio -> Sound Sticker or Video 1:1 MP4)
+    const rawWebpBuffer = decodeBase64Payload(stickerBase64);
+    const wavBuffer =
+      audioBase64 && typeof audioBase64 === 'string' ? decodeBase64Payload(audioBase64) : null;
+
+    if (useSquareVideoMode && wavBuffer && ffmpegAvailable) {
+      const { mp4Buffer, jpegThumbnail, durationSec } = await encodeWebpToSquareMp4(
+        rawWebpBuffer,
+        wavBuffer,
+      );
+      const videoPayload = {
+        type: 'video',
+        media: mp4Buffer,
+        mimetype: 'video/mp4',
+        width: Number(width) || 512,
+        height: Number(height) || 512,
+        seconds: Math.max(1, Math.round(durationSec)),
+        ...(jpegThumbnail ? { jpegThumbnail } : {}),
+      };
+
+      if (target.isChannel) {
+        await client.newsletter.send(target.jid, videoPayload);
+      } else {
+        await client.message.send(target.jid, videoPayload);
+      }
+
+      const destText = target.isChannel ? `saluran "${target.label}"` : 'chat WA Anda';
+      console.log(
+        `[SEND] build=${BOT_BUILD} mode=webp-to-video target=${target.jid} channel=${target.isChannel} mp4=${mp4Buffer.length}B dur=${durationSec.toFixed(2)}s`,
+      );
+      return res.json({
+        success: true,
+        toJid: target.jid,
+        audioSent: true,
+        botBuild: BOT_BUILD,
+        note: `Video Stiker 1:1 bersuara (${durationSec.toFixed(1)} dtk) dikirim ke ${destText}.`,
+      });
+    }
+
+    let webpBuffer = await attachStickerExif(rawWebpBuffer);
     const webpInfo = await getAnimatedWebpInfo(webpBuffer);
     let audioResult = null;
     let isAnimated = webpInfo.isAnimated;
 
-    if (audioBase64 && typeof audioBase64 === 'string' && ffmpegAvailable) {
-      const wavBuffer = decodeBase64Payload(audioBase64);
-      if (webpInfo.isAnimated && webpInfo.durationSec > 0) {
+    if (wavBuffer && ffmpegAvailable) {
+      if (webpInfo.isAnimated && webpInfo.durationSec > 0 && !target.isChannel) {
         const safeAudioLimit = Math.max(0.4, webpInfo.durationSec - 0.05);
         audioResult = await extractOpusAudio(wavBuffer, 'wav', safeAudioLimit, 0, 1);
       } else {
         audioResult = await extractOpusAudio(wavBuffer, 'wav', 30, 0, 1);
-        if (audioResult) {
+        if (audioResult && !webpInfo.isAnimated) {
           webpBuffer = await wrapStaticWebpAsAnimated(webpBuffer, audioResult.durationSec + 0.25);
           isAnimated = true;
         }
       }
     }
 
-    const { audioSent } = await sendSoundSticker(target, webpBuffer, isAnimated, audioResult);
+    const { audioSent, channelVoiceSent } = await sendSoundSticker(
+      target,
+      webpBuffer,
+      isAnimated,
+      audioResult,
+    );
     console.log(
-      `[SEND] build=${BOT_BUILD} mode=photo-sound-sticker target=${target.jid} channel=${target.isChannel} webp=${webpBuffer.length}B audio=${audioSent ? `${audioResult.durationSec.toFixed(2)}s` : 'none'}`,
+      `[SEND] build=${BOT_BUILD} mode=photo-sound-sticker target=${target.jid} channel=${target.isChannel} webp=${webpBuffer.length}B audio=${audioSent ? `${audioResult.durationSec.toFixed(2)}s` : 'none'} voice=${channelVoiceSent}`,
     );
     const destText = target.isChannel ? `saluran "${target.label}"` : 'chat WA Anda';
     return res.json({
@@ -1123,9 +1333,11 @@ app.post('/api/send-sticker', async (req, res) => {
       toJid: target.jid,
       audioSent,
       botBuild: BOT_BUILD,
-      note: audioSent
-        ? `Sound Sticker (${Math.round(webpBuffer.length / 1024)} KB, suara ${audioResult.durationSec.toFixed(1)} dtk) dikirim ke ${destText}.`
-        : `Stiker dikirim ke ${destText}.`,
+      note: channelVoiceSent
+        ? `Stiker + Voice Note suara (${audioResult.durationSec.toFixed(1)} dtk) dikirim ke ${destText}.`
+        : audioSent
+          ? `Sound Sticker (${Math.round(webpBuffer.length / 1024)} KB, suara ${audioResult.durationSec.toFixed(1)} dtk) dikirim ke ${destText}.`
+          : `Stiker dikirim ke ${destText}.`,
     });
   } catch (err) {
     console.error('Gagal mengirim stiker:', err);
